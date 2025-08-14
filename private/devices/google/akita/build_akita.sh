@@ -18,6 +18,7 @@ tools/bazel run \
     ${parameters} \
     --config=stamp \
     --config=akita \
+    --disable_slab_canary \
     //private/devices/google/akita:zuma_akita_dist "$@" || exit 1
 
 sign_file=$(mktemp)

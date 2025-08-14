@@ -18,6 +18,7 @@ tools/bazel run \
     ${parameters} \
     --config=stamp \
     --config=tegu \
+    --disable_slab_canary \
     //private/devices/google/tegu:zumapro_tegu_dist "$@" || exit 1
 
 sign_file=$(mktemp)

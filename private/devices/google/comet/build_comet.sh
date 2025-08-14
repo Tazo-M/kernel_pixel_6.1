@@ -18,6 +18,7 @@ tools/bazel run \
     ${parameters} \
     --config=stamp \
     --config=comet \
+    --disable_slab_canary \
     //private/devices/google/comet:zumapro_comet_dist "$@" || exit 1
 
 sign_file=$(mktemp)
