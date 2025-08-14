@@ -11,11 +11,11 @@ build --flag_alias=download_prebuilt_gki_fips140=//private/devices/google/common
 build --action_env=KLEAF_DOWNLOAD_BUILD_NUMBER_MAP="gki_prebuilts=14219743,gki_prebuilts_aarch64_16k=14219743"
 
 # Use prebuilt GKI
-build --use_prebuilt_gki=true
-build --use_signed_prebuilts=true
+build --use_prebuilt_gki=false
+build --use_signed_prebuilts=false
 
 # Use prebuilt fips140.ko
-build --download_prebuilt_gki_fips140=true
+build --download_prebuilt_gki_fips140=false
 
 # Debug configs
 import %workspace%/private/devices/google/common/debug/debug.bazelrc
