@@ -21,6 +21,7 @@ tools/bazel run \
     ${parameters} \
     --config=stamp \
     --config=shusky \
+    --disable_slab_canary \
     //private/devices/google/shusky:zuma_shusky_dist "$@" || exit 1
 
 sign_file=$(mktemp)
