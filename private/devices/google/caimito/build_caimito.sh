@@ -18,6 +18,7 @@ tools/bazel run \
     ${parameters} \
     --config=stamp \
     --config=caimito \
+    --disable_slab_canary \
     //private/devices/google/caimito:zumapro_caimito_dist "$@" || exit 1
 
 sign_file=$(mktemp)
