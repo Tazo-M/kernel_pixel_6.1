@@ -4,6 +4,7 @@
 tools/bazel run \
     --config=stamp \
     --config=lynx \
+    --disable_randstruct \
     //private/devices/google/lynx:gs201_lynx_dist "$@" || exit 1
 
 sign_file=$(mktemp)
