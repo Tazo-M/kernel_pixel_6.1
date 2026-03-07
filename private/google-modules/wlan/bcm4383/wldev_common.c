@@ -29,6 +29,7 @@
 
 #include <wldev_common.h>
 #include <bcmutils.h>
+#include <bcmstdlib_s.h>
 #ifdef WL_CFG80211
 #include <wl_cfg80211.h>
 #include <wl_cfgscan.h>
@@ -813,7 +814,6 @@ int wldev_get_datarate(struct net_device *dev, int *datarate)
 
 extern chanspec_t
 wl_chspec_driver_to_host(chanspec_t chanspec);
-#define WL_EXTRA_BUF_MAX 2048
 int wldev_get_mode(
 	struct net_device *dev, uint8 *cap, uint8 caplen)
 {

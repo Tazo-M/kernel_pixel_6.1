@@ -18,7 +18,7 @@
  *
  * <<Broadcom-WL-IPTag/Dual:>>
  *
- * + epivers.py --key-comp-dir=../../../../components/dhd/src ../../../../build/dhd/android-u/gg_pixeltg4-gg/pcie@gg/source//include/epivers.h
+ * + epivers.py --key-comp-dir=../../../../components/dhd/src ../../../../build/dhd/android-v/gg_pixelsta5-gg/pcie@gg/source//include/epivers.h
  *
  * FILE-CSTYLED
  *
@@ -29,29 +29,29 @@
 
 #define EPI_MAJOR_VERSION	103u
 
-#define EPI_MINOR_VERSION	202u
+#define EPI_MINOR_VERSION	10u
 
-#define EPI_RC_NUMBER		39u
+#define EPI_RC_NUMBER		579u
 
-#define EPI_INCREMENTAL_NUMBER	15u
+#define EPI_INCREMENTAL_NUMBER	0u
 
-#define EPI_VERSION		(103, 202, 39, 15)
+#define EPI_VERSION		(103, 10, 579, 0)
 
-#define EPI_VERSION_NUM		0x67ca270fu
+#define EPI_VERSION_NUM		0x670a2430u
 
-#define EPI_UNIQUE_NUM		0x67ca270fu
+#define EPI_UNIQUE_NUM		0x670a24300u
 
-#define EPI_VERSION_DEV		(103.202.39)
+#define EPI_VERSION_DEV		(103.10.579)
 
 /* Driver Version String, ASCII, 32 chars max */
 #if defined(WLTEST)
-#define EPI_VERSION_STR		"103.202.39.15 (g1b18528 WLTEST)"
+#define EPI_VERSION_STR		"103.10.579 (g0ff4178 WLTEST)"
 #elif (defined(BCMDBG_ASSERT) && \
 	!defined(BCMDBG_ASSERT_DISABLED) && \
 	!defined(ASSERT_FP_DISABLE))
-#define EPI_VERSION_STR		"103.202.39.15 (g1b18528 ASSRT)"
+#define EPI_VERSION_STR		"103.10.579 (g0ff4178 ASSRT)"
 #else
-#define EPI_VERSION_STR		"103.202.39.15 (g1b18528)"
+#define EPI_VERSION_STR		"103.10.579 (g0ff4178)"
 #endif /* BCMINTERNAL */
 
 #endif /* _epivers_h_ */

@@ -31,14 +31,6 @@
 #define DEFAULT_FORCE_FCR_UPDATE_CYCLE	10
 #define DEFAULT_FCN_FCR_DELTA_THESHOLD	10
 
-#define MAXFG_EVENT_FULLCAPNOM_LOW	BIT(0)
-#define MAXFG_EVENT_FULLCAPNOM_HIGH	BIT(1)
-#define MAXFG_EVENT_REPSOC_EDET		BIT(2)
-#define MAXFG_EVENT_REPSOC_FDET		BIT(3)
-#define MAXFG_EVENT_REPSOC		BIT(4)
-#define MAXFG_EVENT_VFOCV		BIT(5)
-#define MAXFG_EVENT_STUCK		BIT(6)
-
 enum maxfg_reg_tags {
 	MAXFG_TAG_avgc,
 	MAXFG_TAG_cnfg,
@@ -523,7 +515,7 @@ int maxfg_aafv_apply(struct logbuffer *mon, struct device *dev, struct maxfg_reg
 		     int aafv, const struct aafv_fg_config *cfgs, const int cfg_max,
 		     int fus_clear, int fus_shift, bool *fus_set, int *aafv_cur_index);
 int maxfg_aafv_restore_fus(struct maxfg_regmap *regmap, int fus_clear, int fus_shift, u16 fus);
-int maxfg_aafv_init(struct device_node *node, const char * prop,
+int maxfg_aafv_init(struct device_node *node, const char *prop,
 		    struct aafv_fg_config *config, int *config_limits);
 ssize_t maxfg_aafv_config_store(struct device *dev, const int batt_id,
 				const char *buf, size_t count,

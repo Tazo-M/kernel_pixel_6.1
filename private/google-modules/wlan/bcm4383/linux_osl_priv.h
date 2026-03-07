@@ -176,6 +176,7 @@ struct osl_info {
 	spinlock_t bpaccess_lock_w;
 	uchar	*fatal_logbuf;
 	uint32	fatal_logbuf_size;
+	osl_timer_t *timers;
 };
 
 #endif /* _LINUX_OSL_PRIV_H_ */

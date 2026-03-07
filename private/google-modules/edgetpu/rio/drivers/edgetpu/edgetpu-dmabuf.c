@@ -22,6 +22,7 @@
 #include <linux/uaccess.h>
 
 #include <gcip/gcip-dma-fence.h>
+#include <gcip/gcip-mapping.h>
 
 #include "edgetpu-device-group.h"
 #include "edgetpu-dmabuf.h"

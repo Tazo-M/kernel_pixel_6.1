@@ -30,6 +30,7 @@
 #include <dngl_stats.h>
 #include <dhd_linux_priv.h>
 #include <dhd_linux_wq.h>
+#include <dhd_bus.h>
 #include <dhd.h>
 #include <dhd_proto.h>
 #include <dhd_log_dump.h>
@@ -259,7 +260,6 @@ dhd_log_dump(void *handle, void *event_info, u8 event)
 	dhd_info_t *dhd = handle;
 	log_dump_type_t *type = (log_dump_type_t *)event_info;
 	dhd_pub_t *dhdp = NULL;
-	BCM_REFERENCE(dhdp);
 
 	if (!dhd || !type) {
 		DHD_ERROR(("%s: dhd/type is NULL\n", __FUNCTION__));
@@ -273,15 +273,15 @@ dhd_log_dump(void *handle, void *event_info, u8 event)
 
 	dhdp = &dhd->pub;
 
-#ifdef WL_CFG80211
+#if defined(WL_CFG80211)
 	if (!dhd_query_bus_erros(dhdp) && !dhd_os_proto_is_blocked(dhdp)) {
 		/* flush the fw preserve logs */
-		wl_flush_fw_log_buffer(dhd_linux_get_primary_netdev(&dhd->pub),
+		wl_flush_fw_log_buffer(dhd_linux_get_primary_netdev(dhdp),
 			FW_LOGSET_MASK_ALL);
 	} else {
 		DHD_PRINT(("%s: skip flush fw log buffer\n", __FUNCTION__));
 	}
-#endif
+#endif /* WL_CFG80211 */
 
 	/* there are currently 3 possible contexts from which
 	 * log dump can be scheduled -
@@ -294,13 +294,13 @@ dhd_log_dump(void *handle, void *event_info, u8 event)
 	 * before calling do_dhd_log_dump().
 	 */
 	DHD_PRINT(("%s: calling log dump.. \n", __FUNCTION__));
-	dhd_os_logdump_lock(&dhd->pub);
-	DHD_OS_WAKE_LOCK(&dhd->pub);
-	if (do_dhd_log_dump(&dhd->pub, type) != BCME_OK) {
+	dhd_os_logdump_lock(dhdp);
+	DHD_OS_WAKE_LOCK(dhdp);
+	if (do_dhd_log_dump(dhdp, type) != BCME_OK) {
 		DHD_ERROR(("%s: writing debug dump to the file failed\n", __FUNCTION__));
 	}
-	DHD_OS_WAKE_UNLOCK(&dhd->pub);
-	dhd_os_logdump_unlock(&dhd->pub);
+	DHD_OS_WAKE_UNLOCK(dhdp);
+	dhd_os_logdump_unlock(dhdp);
 }
 
 void dhd_schedule_log_dump(dhd_pub_t *dhdp, void *type)
@@ -716,31 +716,31 @@ dhd_get_init_dump_len(void *ndev, dhd_pub_t *dhdp, int section)
 		return length;
 
 	switch (section) {
-		case LOG_DUMP_SECTION_EWP_HW_INIT_LOG:
-			if (dhdp->ewphw_initlog_buf) {
-				length += dhdp->ewphw_initlog_len;
-			}
-			length += (uint32)(strlen(EWP_HW_INIT_LOG_HDR) +
-				sizeof(sec_hdr));
-			break;
+	case LOG_DUMP_SECTION_EWP_HW_INIT_LOG:
+		if (dhdp->ewphw_initlog_buf) {
+			length += dhdp->ewphw_initlog_len;
+		}
+		length += (uint32)(strlen(EWP_HW_INIT_LOG_HDR) +
+			sizeof(sec_hdr));
+		break;
 
-		case LOG_DUMP_SECTION_EWP_HW_MOD_DUMP:
-			if (dhdp->ewphw_moddump_buf) {
-				length += dhdp->ewphw_moddump_len;
-			}
-			length += (uint32)(strlen(EWP_HW_MOD_DUMP_LOG_HDR) +
-				sizeof(sec_hdr));
-			break;
+	case LOG_DUMP_SECTION_EWP_HW_MOD_DUMP:
+		if (dhdp->ewphw_moddump_buf) {
+			length += dhdp->ewphw_moddump_len;
+		}
+		length += (uint32)(strlen(EWP_HW_MOD_DUMP_LOG_HDR) +
+			sizeof(sec_hdr));
+		break;
 
-		case LOG_DUMP_SECTION_EWP_HW_REG_DUMP:
-			if (dhdp->ewphw_regdump_buf) {
-				length += dhdp->ewphw_regdump_len;
-			}
-			length += (uint32)(strlen(EWP_HW_REG_DUMP_LOG_HDR) +
-				sizeof(sec_hdr));
-			break;
-		default:
-			break;
+	case LOG_DUMP_SECTION_EWP_HW_REG_DUMP:
+		if (dhdp->ewphw_regdump_buf) {
+			length += dhdp->ewphw_regdump_len;
+		}
+		length += (uint32)(strlen(EWP_HW_REG_DUMP_LOG_HDR) +
+			sizeof(sec_hdr));
+		break;
+	default:
+		break;
 	}
 
 	return length;
@@ -1512,7 +1512,8 @@ do_dhd_log_dump(dhd_pub_t *dhdp, log_dump_type_t *type)
 	DHD_BUS_BUSY_SET_IN_LOGDUMP(dhdp);
 	DHD_GENERAL_UNLOCK(dhdp, flags);
 
-	if ((ret = dhd_log_flush(dhdp, type)) < 0) {
+	ret = dhd_log_flush(dhdp, type);
+	if (ret < 0) {
 		goto exit1;
 	}
 
@@ -1651,7 +1652,7 @@ do_dhd_log_dump(dhd_pub_t *dhdp, log_dump_type_t *type)
 	}
 #endif /* BCMPCIE */
 
-#if defined(DHD_FW_COREDUMP) && defined (DNGL_EVENT_SUPPORT)
+#if defined(DHD_FW_COREDUMP) && defined(DNGL_EVENT_SUPPORT)
 	len = dhd_get_health_chk_len(NULL, dhdp);
 	if (len) {
 		if (dhd_print_health_chk_data(NULL, dhdp, 0, fp, len, &pos) < 0)
@@ -1689,6 +1690,7 @@ do_dhd_log_dump(dhd_pub_t *dhdp, log_dump_type_t *type)
 #endif /* DHD_DUMP_PCIE_RINGS */
 
 #ifdef DHD_MAP_PKTID_LOGGING
+	dhdp->enable_pktid_log_dump = TRUE;
 	/* dump pktid data for dma map */
 	len = dhd_get_pktid_map_logging_len(NULL, dhdp, TRUE);
 	if (len) {
@@ -2048,6 +2050,12 @@ dhd_log_dump_deinit(dhd_pub_t *dhd)
 
 	BCM_REFERENCE(ring);
 
+#if defined(DHD_EVENT_LOG_FILTER)
+	if (dhd->event_log_filter) {
+		dhd_event_log_filter_deinit(dhd);
+	}
+#endif /* DHD_EVENT_LOG_FILTER */
+
 	if (dhd->concise_dbg_buf) {
 		VMFREE(dhd->osh, dhd->concise_dbg_buf, CONCISE_DUMP_BUFLEN);
 		dhd->concise_dbg_buf = NULL;
@@ -2308,6 +2316,7 @@ dhd_log_dump_trigger(dhd_pub_t *dhdp, int subcmd)
 	 */
 #if (defined(BCMPCIE) || defined(BCMSDIO)) && defined(DHD_FW_COREDUMP)
 	if (dhdp->memdump_enabled) {
+		dhdp->usr_trig_dmp = TRUE;
 		dhdp->memdump_type = DUMP_TYPE_BY_SYSDUMP;
 		dhd_bus_mem_dump(dhdp);
 	}
@@ -2577,7 +2586,7 @@ dhd_logdump_cookie_save(dhd_pub_t *dhdp, char *cookie, char *type)
 	if (!dhdp || !cookie || !type || !dhdp->logdump_cookie) {
 		DHD_ERROR(("%s: At least one buffer ptr is NULL dhdp=%p cookie=%p"
 			" type = %p, cookie_cfg:%p\n", __FUNCTION__,
-			dhdp, cookie, type, dhdp?dhdp->logdump_cookie: NULL));
+			dhdp, cookie, type, dhdp?dhdp->logdump_cookie : NULL));
 		return;
 	}
 	ptr = (char *)dhd_ring_get_empty(dhdp->logdump_cookie);
@@ -2596,8 +2605,8 @@ dhd_logdump_cookie_get(dhd_pub_t *dhdp, char *ret_cookie, uint32 buf_size)
 
 	if (!dhdp || !ret_cookie || !dhdp->logdump_cookie) {
 		DHD_ERROR(("%s: At least one buffer ptr is NULL dhdp=%p"
-			"cookie=%p cookie_cfg:%p\n", __FUNCTION__,
-			dhdp, ret_cookie, dhdp?dhdp->logdump_cookie: NULL));
+			" cookie=%p cookie_cfg:%p\n", __FUNCTION__,
+			dhdp, ret_cookie, dhdp?dhdp->logdump_cookie : NULL));
 		return BCME_ERROR;
 	}
 	ptr = (char *)dhd_ring_get_first(dhdp->logdump_cookie);
@@ -2615,7 +2624,7 @@ dhd_logdump_cookie_count(dhd_pub_t *dhdp)
 {
 	if (!dhdp || !dhdp->logdump_cookie) {
 		DHD_ERROR(("%s: At least one buffer ptr is NULL dhdp=%p cookie=%p\n",
-			__FUNCTION__, dhdp, dhdp?dhdp->logdump_cookie: NULL));
+			__FUNCTION__, dhdp, dhdp?dhdp->logdump_cookie : NULL));
 		return 0;
 	}
 	return dhd_ring_get_cur_size(dhdp->logdump_cookie);
@@ -2813,7 +2822,7 @@ get_debug_dump_time(char *str)
 		ktime_get_real_ts64(&curtime);
 		local_time = (u64)(curtime.tv_sec -
 				(sys_tz.tz_minuteswest * DHD_LOG_DUMP_TS_MULTIPLIER_VALUE));
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION (3, 19, 0))
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 19, 0))
 		rtc_time64_to_tm(local_time, &tm);
 #else
 		rtc_time_to_tm(local_time, &tm);

@@ -25,7 +25,7 @@
  * This number must be incremented when new features or fields are added, or when existing features
  * are marked deprecated.
  */
-#define _EDGETPU_INTERFACE_VERSION_MINOR 0
+#define _EDGETPU_INTERFACE_VERSION_MINOR 1
 
 /*
  * Legacy Platforms Only: mmap offsets for mailbox CSRs, command queue, and response queue.
@@ -60,7 +60,6 @@ typedef __u32 edgetpu_map_flag_t;
 #define EDGETPU_MAP_DMA_BIDIRECTIONAL   0
 #define EDGETPU_MAP_DMA_TO_DEVICE       1
 #define EDGETPU_MAP_DMA_FROM_DEVICE     2
-#define EDGETPU_MAP_DMA_NONE            3
 /* The address is mapped to all dies in a device group */
 #define EDGETPU_MAP_MIRRORED		(0u << 2)
 /* The address is mapped on the specific die */
@@ -96,7 +95,6 @@ struct edgetpu_map_ioctl {
 	 *               00 = DMA_BIDIRECTIONAL
 	 *               01 = DMA_TO_DEVICE
 	 *               10 = DMA_FROM_DEVICE
-	 *               11 = DMA_NONE
 	 *   [2:2]   - Mirroredness. Mirrored across device group or local to a
 	 *             specific die:
 	 *               0 = map to all dies in a device group
@@ -306,7 +304,6 @@ struct edgetpu_sync_ioctl {
 	 *               00 = DMA_BIDIRECTIONAL
 	 *               01 = DMA_TO_DEVICE
 	 *               10 = DMA_FROM_DEVICE
-	 *               11 = DMA_NONE
 	 *   [2:2]   - Sync direction. Sync for device or CPU.
 	 *               0 = sync for device
 	 *               1 = sync for CPU

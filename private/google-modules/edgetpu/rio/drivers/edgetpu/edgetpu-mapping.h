@@ -19,6 +19,7 @@
 #include <linux/types.h>
 
 #include <gcip/gcip-iommu.h>
+#include <gcip/gcip-mapping.h>
 
 #include "edgetpu-internal.h"
 #include "edgetpu-mmu.h"

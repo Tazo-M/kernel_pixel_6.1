@@ -31,6 +31,7 @@ int wondertap_register_ops(const struct wondertap_ops *ops)
 
 	return 0;
 }
+EXPORT_SYMBOL(wondertap_register_ops);
 
 void wondertap_unregister_ops(const struct wondertap_ops *ops)
 {
@@ -41,6 +42,7 @@ void wondertap_unregister_ops(const struct wondertap_ops *ops)
 		wonder_warn("Attempted to unregister with an incorrect ops pointer.\n");
 	}
 }
+EXPORT_SYMBOL(wondertap_unregister_ops);
 
 int wondertap_init(struct wondertap_data *wondertap, const struct wondertap_init_params *unused)
 {

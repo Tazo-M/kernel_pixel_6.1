@@ -11,6 +11,7 @@
 #include <linux/seq_file.h>
 
 #include <gcip/gcip-iommu.h>
+#include <gcip/gcip-mapping.h>
 
 #include "edgetpu.h"
 #include "edgetpu-internal.h"

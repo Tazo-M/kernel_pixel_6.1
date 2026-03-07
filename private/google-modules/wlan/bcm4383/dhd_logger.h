@@ -84,6 +84,13 @@ typedef enum dhd_log_type {
 	LOG_TYPE_EVENT_LOGS	= 5
 } dhd_log_type_t;
 
+typedef enum filter_type {
+	/* ONBOARD PKT = ARP, DHCP */
+	FILTER_TYPE_DATA	= 1,
+	FILTER_TYPE_MGMT	= 2,
+	FILTER_TYPE_CTL	    = 3
+} filter_type_t;
+
 /*
  * The user space applications like wireshark expect ethernet packet.
  * So for the logger packets which are originated from DHD prepend
@@ -111,7 +118,7 @@ dhd_logger_deinit(dhd_logger_t *pdl);
 
 /* API to add packet log where any header need not be prepended for userspace */
 int32
-dhd_log_pkt(dhd_logger_t *pdl, uint32 type, void *pkt, uint32 len);
+dhd_log_pkt(dhd_logger_t *pdl, uint32 protocol, void *pkt, uint32 len, uint8 filter_type);
 
 void
 dhd_log_ioctlreq(dhd_logger_t *pdl, uint32 cmd, uint8 action, int ifidx,
@@ -179,6 +186,13 @@ do { \
 	do { \
 		if (dhd_logger == TRUE) { \
 			dhd_log_route_events(pdl, pkt, len); \
+		} \
+	} while (0)
+
+#define DHD_LOG_PKT(pdl, protocol, pkt, len, filter_type) \
+	do { \
+		if (dhd_logger == TRUE) { \
+			dhd_log_pkt(pdl, protocol, pkt, len, filter_type); \
 		} \
 	} while (0)
 
@@ -251,7 +265,7 @@ dhd_logger_deinit(dhd_logger_t *pdl)
 }
 
 static INLINE int32
-dhd_log_pkt(dhd_logger_t *pdl, uint32 type, void *pkt, uint32 len)
+dhd_log_pkt(dhd_logger_t *pdl, uint32 protocol, void *pkt, uint32 len, uint8 filter_type)
 {
 	BCM_REFERENCE(pdl);
 	return 0;
@@ -265,6 +279,7 @@ dhd_log_pkt(dhd_logger_t *pdl, uint32 type, void *pkt, uint32 len)
 	do { \
 		BCM_REFERENCE(driver_state); \
 	} while (0)
+#define DHD_LOG_PKT(pdl, protocol, pkt, len, filter_type)
 #define DHD_LOG_ROUTE_EVENTS(pdl, pkt, len)
 #define DHD_LOG_INFOBUF_EVENTLOGS(pdl, pkt)
 #define DHD_LOG_EDL_EVENTLOGS(pdl, msg)
