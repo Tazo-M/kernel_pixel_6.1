@@ -21,6 +21,7 @@ tools/bazel run \
     ${parameters} \
     --config=stamp \
     --config=stallion \
+    --disable_slab_canary \
     //private/devices/google/stallion:zumapro_stallion_dist "$@" || exit 1
 
 sign_file=$(mktemp)
