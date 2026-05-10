@@ -1,7 +1,7 @@
 /*
  * Wifi Virtual Interface implementaion
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -76,7 +76,12 @@
 #define WL_EHT_FEATURES_STA_DISABLE	0x4u
 #define DHD_DISABLE_STA_EHT		BIT(0)
 #define DHD_ENABLE_STA_EHT		BIT(1)
-#define EHT_FEATURES_EHT_AP		0x1u
+#define DHD_ENABLE_AP_EHT		BIT(2)
+
+/* EHT Capability Bitmask */
+#define EHT_FEATURES_EHT_AP         BIT(0)
+#define EHT_FEATURES_CRIT_UPDATE    BIT(1)
+
 
 extern bool wl_cfg80211_check_vif_in_use(struct net_device *ndev);
 
@@ -343,10 +348,8 @@ extern s32 wl_cfgvif_apply_default_keep_alive(struct net_device *ndev, struct bc
 #endif /* KEEP_ALIVE && OEM_ANDROID */
 
 extern s32 wl_cfgvif_get_eht_features(struct net_device *dev, u32 *eht_feature_val);
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0))
 extern s32 wl_cfgvif_set_eht_features(struct net_device *dev, struct bcm_cfg80211 *cfg,
 	u32 eht_mask);
-#endif /* LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0) */
 
 extern void wl_cfgvif_sta_multilink_config(struct bcm_cfg80211 *cfg, wl_assoc_state_t assoc_state);
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0))
@@ -362,4 +365,8 @@ extern void wl_cfgvif_enable_aggressive_roam(struct bcm_cfg80211 *cfg, struct ne
 #endif /* WL_AGGRESSIVE_ROAM */
 extern int wl_cfgvif_dump_survey(struct wiphy *wiphy, struct net_device *ndev,
 	int idx, struct survey_info *info);
+
+int wl_set_ant_config(struct net_device *dev, uint param);
+int wl_get_ant_config(struct net_device *dev, void *param);
+
 #endif /* _wl_cfgvif_h_ */

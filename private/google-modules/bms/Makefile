@@ -43,7 +43,8 @@ GBMS_MODULES =	GOOGLE_BMS \
 		VIMON_MAX77779_I2C \
 		FWUPDATE_MAX77779 \
 		CHARGER_RT9471 \
-		HL7132
+		HL7132 \
+		GGAUGE_HEALTH_MONITOR
 
 obj-$(CONFIG_GOOGLE_BMS)	+= google-bms.o
 google-bms-objs += google_bms.o
@@ -209,6 +210,8 @@ obj-$(CONFIG_CHARGER_RT9471) += rt9471_charger.o
 obj-$(CONFIG_HL7132)		+= hl7132.o
 hl7132-objs += hl7132_charger.o
 hl7132-objs += hl7132_gbms_pps.o
+
+obj-$(CONFIG_GGAUGE_HEALTH_MONITOR) += ggauge_health_monitor.o
 
 # prevent warnings
 WENUMS=-Wno-enum-conversion -Wno-switch

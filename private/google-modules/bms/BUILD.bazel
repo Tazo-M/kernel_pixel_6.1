@@ -85,6 +85,7 @@ kernel_module(
         # "max77759.ko",
         # "pca9468-google.ko",
         "hl7132.ko",
+        "ggauge_health_monitor.ko",
     ],
     kernel_build = "//private/devices/google/common:kernel",
     visibility = [

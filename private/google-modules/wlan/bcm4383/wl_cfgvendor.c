@@ -1,7 +1,7 @@
 /*
  * Linux cfg80211 Vendor Extension Code
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -356,7 +356,7 @@ wl_cfgvendor_send_supp_advlog(const char *fmt, ...)
 #endif /* WL_SUPP_EVENT */
 
 /*
- * This API is to be used for asynchronous vendor events. This
+ * This API is to be used for ,synchronous vendor events. This
  * shouldn't be used in response to a vendor command from its
  * do_it handler context (instead wl_cfgvendor_send_cmd_reply should
  * be used).
@@ -1340,7 +1340,7 @@ static int wl_cfgvendor_epno_cfg(struct wiphy *wiphy,
 				params.band_5g_bonus = nla_get_s16(iter);
 				break;
 			default:
-				WL_ERR(("%s: No such attribute %d\n", __FUNCTION__, type));
+				WL_ERR(("%s: No such attribute %d\n", __func__, type));
 				err = -EINVAL;
 				goto exit;
 			}
@@ -3678,7 +3678,7 @@ wl_cfgvendor_set_fw_roaming_state(struct wiphy *wiphy,
 	/* Get the requested fw roaming state */
 	type = nla_type(data);
 	if (type != GSCAN_ATTRIBUTE_ROAM_STATE_SET) {
-		WL_ERR(("%s: Invalid attribute %d\n", __FUNCTION__, type));
+		WL_ERR(("%s: Invalid attribute %d\n", __func__, type));
 		return -EINVAL;
 	}
 
@@ -5115,6 +5115,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_TRANSAC_ID:
 			if (nla_len(iter) != sizeof(uint16)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong transaction id len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->token = nla_get_u16(iter);
@@ -5126,6 +5127,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_PUBLISH_ID:
 			if (nla_len(iter) != sizeof(uint32)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong publish id len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->pub_id = nla_get_u32(iter);
@@ -5134,6 +5136,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_MAC_ADDR:
 			if (nla_len(iter) != ETHER_ADDR_LEN) {
 				ret = -EINVAL;
+				WL_ERR(("wrong mac addr len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			ret = memcpy_s((char*)&cmd_data->mac_addr, ETHER_ADDR_LEN,
@@ -5146,6 +5149,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_SERVICE_SPECIFIC_INFO_LEN:
 			if (nla_len(iter) != sizeof(uint16)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong service specific info len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			if (cmd_data->svc_info.dlen) {
@@ -5192,6 +5196,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_SUBSCRIBE_ID:
 			if (nla_len(iter) != sizeof(uint16)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong subscribe id len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->sub_id = nla_get_u16(iter);
@@ -5200,6 +5205,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_SUBSCRIBE_TYPE:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong subscribe type len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->flags |= nla_get_u8(iter) ? WL_NAN_SUB_ACTIVE : 0;
@@ -5207,6 +5213,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_PUBLISH_COUNT:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong publish count len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->life_count = nla_get_u8(iter);
@@ -5214,6 +5221,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_PUBLISH_TYPE: {
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong publish type len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			val_u8 = nla_get_u8(iter);
@@ -5229,6 +5237,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_PERIOD: {
 			if (nla_len(iter) != sizeof(uint16)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong period len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			if (nla_get_u16(iter) > NAN_MAX_AWAKE_DW_INTERVAL) {
@@ -5246,6 +5255,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_TTL:
 			if (nla_len(iter) != sizeof(uint16)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong ttl len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->ttl = nla_get_u16(iter);
@@ -5301,6 +5311,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_PEER_ID:
 			if (nla_len(iter) != sizeof(uint32)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong peer id len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->remote_id = nla_get_u32(iter);
@@ -5308,6 +5319,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_INST_ID:
 			if (nla_len(iter) != sizeof(uint16)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong instance id len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->local_id = nla_get_u16(iter);
@@ -5315,6 +5327,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_SUBSCRIBE_COUNT:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong subscribe count len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->life_count = nla_get_u8(iter);
@@ -5322,6 +5335,8 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_SSIREQUIREDFORMATCHINDICATION: {
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong ssid required for match indication len:%d\n",
+					nla_len(iter)));
 				goto exit;
 			}
 			bit_flag = (u32)nla_get_u8(iter);
@@ -5333,6 +5348,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_PUBLISH_MATCH: {
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong flag match len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			flag_match = nla_get_u8(iter);
@@ -5357,6 +5373,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_SERVICERESPONSEFILTER:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong srf type len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->srf_type = nla_get_u8(iter);
@@ -5364,6 +5381,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_SERVICERESPONSEINCLUDE:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong srf include len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->srf_include = nla_get_u8(iter);
@@ -5371,6 +5389,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_USESERVICERESPONSEFILTER:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong use srf len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->use_srf = nla_get_u8(iter);
@@ -5378,6 +5397,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_RX_MATCH_FILTER_LEN:
 			if (nla_len(iter) != sizeof(uint16)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong rx match filter len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			if (cmd_data->rx_match.dlen) {
@@ -5423,6 +5443,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_TX_MATCH_FILTER_LEN:
 			if (nla_len(iter) != sizeof(uint16)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong tx match filter len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			if (cmd_data->tx_match.dlen) {
@@ -5468,6 +5489,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_MAC_ADDR_LIST_NUM_ENTRIES:
 			if (nla_len(iter) != sizeof(uint16)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong mac addr list num entries len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			if (cmd_data->mac_list.num_mac_addr) {
@@ -5517,6 +5539,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_TX_TYPE:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong tx type len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			val_u8 =  nla_get_u8(iter);
@@ -5528,6 +5551,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_SDE_CONTROL_CONFIG_DP:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong dp len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			if (nla_get_u8(iter) == 1) {
@@ -5539,6 +5563,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_SDE_CONTROL_RANGE_SUPPORT:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong range support len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->sde_control_config = TRUE;
@@ -5551,6 +5576,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_SDE_CONTROL_DP_TYPE:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong dp type len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			if (nla_get_u8(iter) == 1) {
@@ -5562,6 +5588,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_SDE_CONTROL_SECURITY:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong security len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			if (nla_get_u8(iter) == 1) {
@@ -5573,6 +5600,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_RECV_IND_CFG:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong recv ind cfg len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->recv_ind_flag = nla_get_u8(iter);
@@ -5580,6 +5608,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_CIPHER_SUITE_TYPE:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong csid len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->csid = nla_get_u8(iter);
@@ -5587,6 +5616,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 			break;
 		case NAN_ATTRIBUTE_KEY_TYPE:
 			if (nla_len(iter) != sizeof(uint8)) {
+				WL_ERR(("wrong key type len:%d\n", nla_len(iter)));
 				ret = -EINVAL;
 				goto exit;
 			}
@@ -5596,6 +5626,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_KEY_LEN:
 			if (nla_len(iter) != sizeof(uint32)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong key len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			if (cmd_data->key.dlen) {
@@ -5651,6 +5682,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 			break;
 		case NAN_ATTRIBUTE_RSSI_THRESHOLD_FLAG:
 			if (nla_len(iter) != sizeof(uint8)) {
+				WL_ERR(("wrong rssi threshold flag len:%d\n", nla_len(iter)));
 				ret = -EINVAL;
 				goto exit;
 			}
@@ -5663,12 +5695,15 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_DISC_IND_CFG:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong disc ind cfg len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->disc_ind_cfg = nla_get_u8(iter);
 			break;
 		case NAN_ATTRIBUTE_SDEA_SERVICE_SPECIFIC_INFO_LEN:
 			if (nla_len(iter) != sizeof(uint16)) {
+				WL_ERR(("wrong sdea service specific info len:%d\n",
+					nla_len(iter)));
 				ret = -EINVAL;
 				goto exit;
 			}
@@ -5694,6 +5729,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 			}
 			if (cmd_data->sde_svc_info.data) {
 				WL_ERR(("trying to overwrite:%d\n", attr_type));
+				WL_ERR_RLMT(("Not allowed beyond %d\n", MAX_SDEA_SVC_INFO_LEN));
 				ret = -EINVAL;
 				goto exit;
 			}
@@ -5716,6 +5752,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_SECURITY:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong security len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->ndp_cfg.security_cfg = nla_get_u8(iter);
@@ -5723,6 +5760,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_RANGING_INTERVAL:
 			if (nla_len(iter) != sizeof(uint32)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong ranging interval len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->ranging_intvl_msec = nla_get_u32(iter);
@@ -5730,6 +5768,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_RANGING_INGRESS_LIMIT:
 			if (nla_len(iter) != sizeof(uint32)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong ingress limit len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->ingress_limit = nla_get_u32(iter);
@@ -5737,6 +5776,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_RANGING_EGRESS_LIMIT:
 			if (nla_len(iter) != sizeof(uint32)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong egress limit len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->egress_limit = nla_get_u32(iter);
@@ -5744,6 +5784,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_RANGING_INDICATION:
 			if (nla_len(iter) != sizeof(uint32)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong ranging indication len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->ranging_indication = nla_get_u32(iter);
@@ -5755,6 +5796,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_SVC_RESPONDER_POLICY:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong svc responder policy len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->service_responder_policy = nla_get_u8(iter);
@@ -5762,6 +5804,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		/* pub/sub service can be suspendable */
 		case NAN_ATTRIBUTE_SVC_CFG_SUSPENDABLE:
 			if (nla_len(iter) != sizeof(uint8)) {
+				WL_ERR(("wrong svc suspendable len:%d\n", nla_len(iter)));
 				ret = -EINVAL;
 				goto exit;
 			}
@@ -5794,7 +5837,8 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 			}
 			break;
 		case NAN_ATTRIBUTE_COOKIE_LEN:
-			if (nla_len(iter) != sizeof(uint16)) {
+			if (nla_len(iter) != sizeof(uint32)) {
+				WL_ERR(("wrong cookie len:%d\n", nla_len(iter)));
 				ret = -EINVAL;
 				goto exit;
 			}
@@ -5803,7 +5847,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 				ret = -EINVAL;
 				goto exit;
 			}
-			cmd_data->cookie.dlen = nla_get_u16(iter);
+			cmd_data->cookie.dlen = nla_get_u32(iter);
 			if (cmd_data->cookie.dlen > NAN_MAX_COOKIE_LEN) {
 				ret = -EINVAL;
 				WL_ERR_RLMT(("Not allowed beyond %d\n", NAN_MAX_COOKIE_LEN));
@@ -5813,7 +5857,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_COOKIE:
 			if ((!cmd_data->cookie.dlen) ||
 			    (nla_len(iter) != cmd_data->cookie.dlen)) {
-				WL_ERR(("wrong cookie len:%d,%d\n",
+				WL_ERR(("wrong cookie len:%d, expected %d\n",
 					cmd_data->cookie.dlen, nla_len(iter)));
 				ret = -EINVAL;
 				goto exit;
@@ -5837,15 +5881,26 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 				return ret;
 			}
 			break;
+		case NAN_ATTRIBUTE_COME_BACK:
+			if (nla_len(iter) != sizeof(uint8)) {
+				WL_ERR(("failed to parse comeback, len=%d\n",
+					nla_len(iter)));
+				ret = -EINVAL;
+				goto exit;
+			}
+			cmd_data->comeback = nla_get_u8(iter);
+			break;
 		case NAN_ATTRIBUTE_COME_BACK_DELAY:
 			if (nla_len(iter) != sizeof(uint32)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong comeback delay len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->comeback_delay = nla_get_u32(iter);
 			break;
 		case NAN_ATTRIBUTE_BS_METHODS:
 			if (nla_len(iter) != sizeof(uint16)) {
+				WL_ERR(("wrong bs methods len:%d\n", nla_len(iter)));
 				ret = -EINVAL;
 				goto exit;
 			}
@@ -5855,6 +5910,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_PAIRING_CACHE:
 			if (nla_len(iter) != sizeof(uint32)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong pairing cache len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			if (nla_get_u32(iter)) {
@@ -5864,6 +5920,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_ENAB_PAIRING_SETUP:
 			if (nla_len(iter) != sizeof(uint32)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong pairing setup len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			if (nla_get_u32(iter)) {
@@ -5873,6 +5930,7 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_ENAB_PAIRING_VERIFICATION:
 			if (nla_len(iter) != sizeof(uint32)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong pairing verification len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			if (nla_get_u32(iter)) {
@@ -5883,13 +5941,15 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 		case NAN_ATTRIBUTE_RSP_CODE:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong response code len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->response = nla_get_u8(iter);
 			break;
-		case  NAN_ATTRIBUTE_GTK_CSID:
+		case NAN_ATTRIBUTE_GTK_CSID:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong gtk csid len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->gtk_csid = nla_get_u8(iter);
@@ -5898,9 +5958,10 @@ wl_cfgvendor_nan_parse_discover_args(struct wiphy *wiphy,
 				cmd_data->sde_control_flag |= NAN_SDE_CF_GTK_REQUIRED;
 			}
 			break;
-		case   NAN_ATTRIBUTE_CSIA_CAPABILITIES:
+		case NAN_ATTRIBUTE_CSIA_CAPABILITIES:
 			if (nla_len(iter) != sizeof(uint8)) {
 				ret = -EINVAL;
+				WL_ERR(("wrong csia capabilities len:%d\n", nla_len(iter)));
 				goto exit;
 			}
 			cmd_data->csia_cap = nla_get_u8(iter);
@@ -6899,12 +6960,12 @@ wl_cfgvendor_nan_bootstrapping_req_ind_event_data_filler(struct sk_buff *msg,
 {
 	int ret = BCME_OK;
 
-	ret = nla_put_u16(msg, NAN_ATTRIBUTE_SUBSCRIBE_ID, event_data->local_inst_id);
+	ret = nla_put_u16(msg, NAN_ATTRIBUTE_SUBSCRIBE_ID, event_data->requestor_id);
 	if (unlikely(ret)) {
 		WL_ERR(("Failed to put local instance ID, ret=%d\n", ret));
 		goto fail;
 	}
-	ret = nla_put_u32(msg, NAN_ATTRIBUTE_PUBLISH_ID, event_data->requestor_id);
+	ret = nla_put_u32(msg, NAN_ATTRIBUTE_PUBLISH_ID, event_data->local_inst_id);
 	if (unlikely(ret)) {
 		WL_ERR(("Failed to put requestor instance ID, ret=%d\n", ret));
 		goto fail;
@@ -8876,7 +8937,7 @@ wl_cfgvendor_nan_cmn_process_bootstrapping_cmd(struct wiphy *wiphy,
 
 	ret = wl_cfgvendor_nan_parse_discover_args(wiphy, data, len, cmd_data);
 	if (ret) {
-		WL_ERR((" Failed to parse nan pairing and BS vendor args, ret = %d\n",
+		WL_ERR((" Failed to parse nan BS vendor args, ret = %d\n",
 				ret));
 		goto exit;
 	}
@@ -9065,7 +9126,7 @@ fail:
 
 }
 
-static void fill_chanspec_to_channel_info(chanspec_t cur_chanspec,
+void fill_chanspec_to_channel_info(chanspec_t cur_chanspec,
 	wifi_channel_info *channel, int *cur_band)
 {
 	int band;
@@ -9961,8 +10022,11 @@ static int wl_update_multi_link_stat(struct bcm_cfg80211 *cfg, struct net_device
 			link_idx = mld_netinfo->mlinfo.links[i].link_idx;
 			link_id = mld_netinfo->mlinfo.links[i].link_id;
 			link_pwrst = mld_netinfo->mlinfo.links[i].link_power_state;
-			WL_DBG(("[MLO] num_links:%d Index: %d link_id:%d link_idx %d pwrst:%d\n",
-					ml_iface.num_links, i, link_id, link_idx, link_pwrst));
+			WL_DBG_MEM(("[MLO] num_links:%d Index: %d link_id:%d link_idx %d "
+					"ifidx:%d bsscfgidx:%d pwrst:%d\n",
+					ml_iface.num_links, i, link_id, link_idx,
+					mld_netinfo->mlinfo.links[i].if_idx,
+					mld_netinfo->mlinfo.links[i].cfg_idx, link_pwrst));
 		}
 		err = wl_update_ml_link_stat(cfg, inet_ndev, link_idx, link_id,
 			link_pwrst, output, total_len);
@@ -10649,7 +10713,7 @@ static int wl_cfgvendor_dbg_reset_logging(struct wiphy *wiphy,
 	return ret;
 }
 
-static int wl_cfgvendor_dbg_get_ring_status(struct wiphy *wiphy,
+static int __attribute__ ((unused)) wl_cfgvendor_dbg_get_ring_status(struct wiphy *wiphy,
 	struct wireless_dev *wdev, const void  *data, int len)
 {
 	int ret = BCME_OK;
@@ -10813,7 +10877,7 @@ exit:
 	return ret;
 }
 
-#ifdef DEBUGABILITY
+#if defined(DEBUGABILITY) && !defined(DHD_DMPD)
 static void wl_cfgvendor_dbg_ring_send_evt(void *ctx,
 	const int ring_id, const void *data, const uint32 len,
 	const dhd_dbg_ring_status_t ring_status)
@@ -10858,7 +10922,6 @@ static void wl_cfgvendor_dbg_ring_send_evt(void *ctx,
 	nla_put(skb, DEBUG_ATTRIBUTE_RING_DATA, len, data);
 	cfg80211_vendor_event(skb, kflags);
 }
-#endif /* DEBUGABILITY */
 
 #ifdef DHD_LOG_DUMP
 #ifndef DHD_HAL_RING_DUMP
@@ -11402,6 +11465,7 @@ done:
 	}
 }
 #endif /* DHD_LOG_DUMP */
+#endif /* DEBUGABILITY && !DHD_DMPD */
 
 static int wl_cfgvendor_dbg_get_version(struct wiphy *wiphy,
 	struct wireless_dev *wdev, const void *data, int len)
@@ -14043,6 +14107,13 @@ fail:
 	return err;
 }
 
+static int __attribute__ ((unused)) wl_cfgvendor_noop(struct wiphy *wiphy,
+		struct wireless_dev *wdev,
+		const void *data, int data_len)
+{
+	return -EOPNOTSUPP;
+}
+
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 3, 0))
 const struct nla_policy andr_wifi_attr_policy[ANDR_WIFI_ATTRIBUTE_MAX] = {
 	[ANDR_WIFI_ATTRIBUTE_NUM_FEATURE_SET] = { .type = NLA_U32 },
@@ -14314,6 +14385,7 @@ const struct nla_policy nan_attr_policy[NAN_ATTRIBUTE_MAX] = {
 	[NAN_ATTRIBUTE_KEY_DATA_PASSPHRASE] = { .type = NLA_BINARY, .len = NAN_MAX_PASSPHRASE_LEN},
 	[NAN_ATTRIBUTE_GTK_CSID] = { .type = NLA_U8, .len = sizeof(uint8) },
 	[NAN_ATTRIBUTE_CSIA_CAPABILITIES] = { .type = NLA_U8, .len = sizeof(uint8) },
+	[NAN_ATTRIBUTE_COME_BACK] = { .type = NLA_U8, .len = sizeof(uint8) },
 };
 #endif /* WL_NAN */
 
@@ -14937,7 +15009,11 @@ static struct wiphy_vendor_command wl_vendor_cmds [] = {
 			.subcmd = DEBUG_GET_RING_STATUS
 		},
 		.flags = WIPHY_VENDOR_CMD_NEED_WDEV | WIPHY_VENDOR_CMD_NEED_NETDEV,
+#ifdef DHD_DMPD
+		.doit = wl_cfgvendor_noop,
+#else
 		.doit = wl_cfgvendor_dbg_get_ring_status,
+#endif /* DHD_DMPD */
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 3, 0))
 		.policy = andr_dbg_policy,
 		.maxattr = DEBUG_ATTRIBUTE_MAX
@@ -15938,6 +16014,9 @@ static const struct  nl80211_vendor_cmd_info wl_vendor_events [] = {
 		{ OUI_GOOGLE, GOOGLE_NAN_EVENT_PAIRING_END},
 		{ OUI_GOOGLE, GOOGLE_NAN_EVENT_BOOTSTRAPPING_REQ_IND},
 		{ OUI_GOOGLE, GOOGLE_NAN_EVENT_BOOTSTRAPPING_CONFIRM},
+		{ OUI_SYNA, SYNA_VENDOR_EVENT_SCHED_PM},
+		{ OUI_SYNA, SYNA_VENDOR_EVENT_TID_LINK_MAPPING},
+		{ OUI_SYNA, SYNA_VENDOR_EVENT_CSI_REPORT},
 };
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 3, 0))
@@ -15970,12 +16049,12 @@ int wl_cfgvendor_attach(struct wiphy *wiphy, dhd_pub_t *dhd)
 #endif /* LINUX VER >= 5.3 */
 
 	wiphy->vendor_events	= wl_vendor_events;
-	wiphy->n_vendor_events	= ARRAY_SIZE(wl_vendor_events);
+	wiphy->n_vendor_events	= VENDOR_EVENT_LAST;
 
+#if defined(DEBUGABILITY) && !defined(DHD_DMPD)
 #ifdef DHD_ECNTRS_EXPOSED_DBGRING
 	dhd_os_dbg_register_callback(ECNTRS_RING_ID, wl_cfgvendor_dbg_ring_send_evt);
 #endif /* DHD_ECNTRS_EXPOSED_DBGRING */
-#ifdef DEBUGABILITY
 	dhd_os_dbg_register_callback(FW_VERBOSE_RING_ID, wl_cfgvendor_dbg_ring_send_evt);
 #ifdef DHD_DEBUGABILITY_EVENT_RING
 	dhd_os_dbg_register_callback(DHD_EVENT_RING_ID, wl_cfgvendor_dbg_ring_send_evt);
@@ -15983,18 +16062,15 @@ int wl_cfgvendor_attach(struct wiphy *wiphy, dhd_pub_t *dhd)
 #ifdef DHD_DEBUGABILITY_LOG_DUMP_RING
 	dhd_os_dbg_register_callback(DRIVER_LOG_RING_ID, wl_cfgvendor_dbg_ring_send_evt);
 	dhd_os_dbg_register_callback(ROAM_STATS_RING_ID, wl_cfgvendor_dbg_ring_send_evt);
-#ifdef DHD_DEBUGABILITY_DEBUG_DUMP
-	dhd_os_dbg_register_callback(DEBUG_DUMP_RING1_ID, wl_cfgvendor_dbg_ring_send_evt);
-	dhd_os_dbg_register_callback(DEBUG_DUMP_RING2_ID, wl_cfgvendor_dbg_ring_send_evt);
-#endif /* DHD_DEBUGABILITY_DEBUG_DUMP */
 #endif /* DHD_DEBUGABILITY_LOG_DUMP_RING */
 #ifdef DHD_PKT_LOGGING_DBGRING
 	dhd_os_dbg_register_callback(PACKET_LOG_RING_ID, wl_cfgvendor_dbg_ring_send_evt);
 #endif /* DHD_PKT_LOGGING_DBGRING */
-#endif /* DEBUGABILITY */
 #ifdef DHD_LOG_DUMP
 	dhd_os_dbg_register_urgent_notifier(dhd, wl_cfgvendor_dbg_send_file_dump_evt);
 #endif /* DHD_LOG_DUMP */
+#endif /* DEBUGABILITY && !defined(DHD_DMPD) */
+
 #ifdef SUPPORT_OTA_UPDATE
 	(void)wl_set_ota_nvram_ext(dhd);
 #endif /* SUPPORT_OTA_UPDATE */

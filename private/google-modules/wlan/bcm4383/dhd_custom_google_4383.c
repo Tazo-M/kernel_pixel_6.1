@@ -1,7 +1,7 @@
 /*
  * Customer HW 2 dependant file
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -21,6 +21,8 @@
  * <<Broadcom-WL-IPTag/Dual:>>
  */
 
+#include <linux/cleanup.h>
+#include <linux/completion.h>
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/platform_device.h>
@@ -30,8 +32,11 @@
 #include <linux/skbuff.h>
 #include <linux/fcntl.h>
 #include <linux/fs.h>
+#include <linux/mod_devicetable.h>
+#include <linux/of.h>
 #include <linux/of_gpio.h>
 #include <linux/pm_runtime.h>
+
 #ifdef CONFIG_WIFI_CONTROL_FUNC
 #include <linux/wlan_plat.h>
 #else
@@ -69,6 +74,12 @@
 #define GOOGLE_PCIE_CH_NUM 0
 #endif /* CONFIG_PCI_EXYNOS_GS */
 
+#if IS_ENABLED(CONFIG_SOC_LGA)
+#define MSI_MASK_REG 0x3c80082c
+#define MSI_STAT_REG 0x3c800830
+#define PCI_ICDS_REG 0x3c009554
+#endif /* CONFIG_SOC_LGA */
+
 #if !IS_ENABLED(CONFIG_PCI_EXYNOS_GS)
 uint32 support_l1ss;
 module_param(support_l1ss, uint, 0660);
@@ -91,6 +102,26 @@ static int wlan_reg_on = -1;
 #define WIFI_WL_REG_ON_PROPNAME		"wl_reg_on"
 
 static int wlan_host_wake_up = -1;
+
+#if IS_ENABLED(CONFIG_SOC_MBU)
+#define GOOG_USE_PWRCTRL
+#endif
+
+#ifdef GOOG_USE_PWRCTRL
+#include <linux/pci-pwrctrl.h>
+/* For pci_dev_is_added() */
+#include "../drivers/pci/pci.h"
+
+/*
+ * Our platform device may not be ready at the same time as the module is
+ * loaded -- for example, with probe deferral.
+ */
+static DECLARE_COMPLETION(goog_plat_complete);
+#define GOOG_PLAT_COMPLETE_TIMEOUT_MS	15000
+#define GOOG_WAIT_FOR_PCI_DEV_MS	10000
+static bool goog_pwrctrl_ready;
+static struct pci_pwrctrl *goog_pwrctrl;
+#endif /* GOOG_USE_PWRCTRL */
 
 /* dhd_plat_pcie_suspend()/resume() calls aren't necessarily balanced. */
 static bool plat_suspended;
@@ -138,6 +169,10 @@ extern void exynos_pin_dbg_show(unsigned int pin, const char *str);
 extern void exynos_pcie_set_skip_config(int ch_num, bool val);
 #endif /* DHD_TREAT_D3ACKTO_AS_LINKDWN */
 #endif /* CONFIG_PCI_EXYNOS_GS */
+
+#if IS_ENABLED(CONFIG_SOC_LGA)
+extern void google_pcie_dump_debug(int num);
+#endif /* CONFIG_SOC_LGA */
 
 #ifdef DHD_COREDUMP
 #define DEVICE_NAME "wlan"
@@ -344,8 +379,11 @@ typedef struct {
 #if defined(BCM4383_CHIP_DEF)
 sku_info_t sku_table[] = {
 	{ {"G8HHN"}, {"MMW"} },
+	{ {"GLBW0"}, {"MMW"} },
 	{ {"G6GPR"}, {"ROW"} },
+	{ {"GK2MP"}, {"ROW"} },
 	{ {"G576D"}, {"JPN"} },
+	{ {"GL066"}, {"JPN"} },
 	{ {"GKV4X"}, {"NA"} }
 };
 #else
@@ -735,6 +773,106 @@ exit:
 }
 #endif /* SUPPORT_MULTIPLE_NVRAM || SUPPORT_MULTIPLE_CLMBLOB */
 
+#ifdef GOOG_USE_PWRCTRL
+
+static void dhd_goog_pwrctrl_set_ready(bool ready)
+{
+	if (!goog_pwrctrl) {
+		DHD_ERROR(("%s: no pwrctrl\n", __FUNCTION__));
+		return;
+	}
+
+	if (ready == goog_pwrctrl_ready)
+		return;
+	goog_pwrctrl_ready = ready;
+
+	if (ready)
+		pci_pwrctrl_device_set_ready(goog_pwrctrl);
+	else
+		pci_pwrctrl_device_unset_ready(goog_pwrctrl);
+}
+
+static int dhd_google_plat_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct pci_pwrctrl *pwrctrl;
+
+	pwrctrl = devm_kzalloc(dev, sizeof(*pwrctrl), GFP_KERNEL);
+	if (!pwrctrl)
+		return -ENOMEM;
+
+	pci_pwrctrl_init(pwrctrl, dev);
+
+	goog_pwrctrl = pwrctrl;
+
+	complete_all(&goog_plat_complete);
+	return 0;
+}
+
+static void dhd_google_plat_remove(struct platform_device *pdev)
+{
+	/*
+	 * Make sure to clear pwrctrl state, even if we didn't power off for
+	 * some reason.
+	 */
+	if (goog_pwrctrl_ready)
+		dhd_goog_pwrctrl_set_ready(false);
+
+	goog_pwrctrl = NULL;
+}
+
+static const struct of_device_id dhd_google_plat_of_match[] = {
+	{ .compatible = "pci14e4,4390",
+	},
+	{ }
+};
+MODULE_DEVICE_TABLE(of, dhd_google_plat_of_match);
+
+static struct platform_driver dhd_google_plat_driver = {
+	.driver = { .name = "dhd-google",
+		.of_match_table = dhd_google_plat_of_match,
+	},
+	.probe = dhd_google_plat_probe,
+	.remove = dhd_google_plat_remove,
+};
+
+static int dhd_goog_pwrctrl_init(void)
+{
+	int ret;
+
+	reinit_completion(&goog_plat_complete);
+
+	ret = platform_driver_register(&dhd_google_plat_driver);
+	if (ret) {
+		DHD_ERROR(("%s: failed to register pwrctrl driver: %d\n", __func__, ret));
+		return ret;
+	}
+
+	if (!wait_for_completion_timeout(&goog_plat_complete,
+			msecs_to_jiffies(GOOG_PLAT_COMPLETE_TIMEOUT_MS))) {
+		DHD_ERROR(("%s: timed out waiting for pwrctrl device\n", __func__));
+		platform_driver_unregister(&dhd_google_plat_driver);
+		return -ETIMEDOUT;
+	}
+
+	return 0;
+}
+
+static void dhd_goog_pwrctrl_uninit(void)
+{
+	platform_driver_unregister(&dhd_google_plat_driver);
+}
+
+#else /* !GOOG_USE_PWRCTRL */
+
+static int dhd_goog_pwrctrl_init(void) { return 0; }
+
+static void dhd_goog_pwrctrl_uninit(void) { }
+
+static void dhd_goog_pwrctrl_set_ready(bool ready) { }
+
+#endif /* GOOG_USE_PWRCTRL */
+
 int
 dhd_wifi_init_gpio(void)
 {
@@ -782,6 +920,8 @@ dhd_wifi_init_gpio(void)
 			return -EIO;
 		}
 	}
+
+	dhd_goog_pwrctrl_set_ready(true);
 
 	DHD_PRINT(("%s: WL_REG_ON is pulled up\n", __FUNCTION__));
 
@@ -835,7 +975,9 @@ dhd_wlan_power(int onoff)
 					"failed to pull up\n", __func__));
 			}
 		}
+		dhd_goog_pwrctrl_set_ready(true);
 	} else {
+		dhd_goog_pwrctrl_set_ready(false);
 		if (gpio_direction_output(wlan_reg_on, 0)) {
 			DHD_ERROR(("%s: WL_REG_ON is failed to pull up\n", __FUNCTION__));
 			return -EIO;
@@ -1501,6 +1643,13 @@ dhd_wlan_init(void)
 
 	plat_suspended = true;
 
+	/*
+	 * Prepare PCI pwrctrl resources before we start to power anything on.
+	 */
+	ret = dhd_goog_pwrctrl_init();
+	if (ret)
+		goto err;
+
 #ifdef CONFIG_BROADCOM_WIFI_RESERVED_MEM
 	ret = dhd_init_wlan_mem();
 	if (ret < 0) {
@@ -1538,6 +1687,9 @@ dhd_wlan_init(void)
 #endif /* !IS_ENABLED(CONFIG_PCI_EXYNOS_GS) */
 
 fail:
+	if (ret)
+		dhd_goog_pwrctrl_uninit();
+err:
 	DHD_PRINT(("%s: FINISH.......\n", __FUNCTION__));
 	return ret;
 }
@@ -1552,6 +1704,8 @@ dhd_wlan_deinit(void)
 	if (gpio_is_valid(wlan_reg_on)) {
 		gpio_free(wlan_reg_on);
 	}
+
+	dhd_goog_pwrctrl_uninit();
 
 	return 0;
 }
@@ -1619,6 +1773,55 @@ uint32 dhd_plat_get_rc_device_id(void)
 	return GOOGLE_PCIE_DEVICE_ID;
 }
 
+int dhd_plat_check_pcie_state(void)
+{
+#if IS_ENABLED(CONFIG_PCI_EXYNOS_GS)
+	return 1;
+#else
+	int ret = 0;
+
+	DHD_PRINT(("%s: Function In\n", __FUNCTION__));
+	ret = google_pcie_link_status(pcie_ch_num);
+	DHD_PRINT(("%s: Function Out, ret = %d\n", __FUNCTION__, ret));
+	return ret;
+#endif /* CONFIG_PCI_EXYNOS_GS */
+}
+
+void dhd_plat_check_msi(void)
+{
+#if IS_ENABLED(CONFIG_SOC_LGA)
+	u32 __iomem  *reg_ptr;
+	u32 val;
+
+	reg_ptr = ioremap(MSI_MASK_REG, SZ_4);
+	if (!reg_ptr) {
+		DHD_ERROR(("reg_ptr is NULL"));
+		return;
+	}
+	val = ioread32(reg_ptr);
+	DHD_PRINT(("MSI Mask=%#08x\n", val));
+	iounmap(reg_ptr);
+
+	reg_ptr = ioremap(MSI_STAT_REG, SZ_4);
+	if (!reg_ptr) {
+		DHD_ERROR(("reg_ptr is NULL"));
+		return;
+	}
+	val = ioread32(reg_ptr);
+	DHD_PRINT(("MSI Status=%#08x\n", val));
+	iounmap(reg_ptr);
+
+	reg_ptr = ioremap(PCI_ICDS_REG, SZ_4);
+	if (!reg_ptr) {
+		DHD_ERROR(("reg_ptr is NULL"));
+		return;
+	}
+	val = ioread32(reg_ptr);
+	DHD_PRINT(("ICD Status=%#08x\n", val));
+	iounmap(reg_ptr);
+#endif /* CONFIG_SOC_LGA */
+}
+
 #define RXBUF_ALLOC_PAGE_SIZE
 uint16 dhd_plat_align_rxbuf_size(uint16 rxbufpost_sz)
 {
@@ -1665,6 +1868,13 @@ dhd_plat_unregister_coredump(void)
 }
 #endif /* DHD_COREDUMP */
 
+void dhd_plat_pcie_dump_debug(void)
+{
+#if IS_ENABLED(CONFIG_SOC_LGA)
+	google_pcie_dump_debug(pcie_ch_num);
+#endif /* CONFIG_SOC_LGA */
+}
+
 #ifndef BCMDHD_MODULAR
 /* Required only for Built-in DHD */
 device_initcall(dhd_wlan_init);
@@ -1692,6 +1902,48 @@ dhd_get_pcidev(int ch_num)
 	return pci_dev;
 }
 
+#ifdef GOOG_USE_PWRCTRL
+/*
+ * Returns NULL if the device is not found. Callers must release a returned
+ * device with pci_dev_put().
+ */
+static struct pci_dev *
+dhd_wait_pcidev(int ch_num)
+{
+	const int poll_timeout_ms = GOOG_WAIT_FOR_PCI_DEV_MS;
+	const int interval_ms = 100;
+
+	for (int i = 0; i < poll_timeout_ms; i += interval_ms) {
+		struct pci_bus *pci_bus;
+		struct pci_dev *pci_dev;
+
+		pci_bus = pci_find_bus(ch_num, 1);
+		if (pci_bus) {
+			pci_dev = pci_get_slot(pci_bus, PCI_DEVFN(0, 0));
+			if (pci_dev) {
+				/*
+				 * pci_get_slot() may find a PCI device before
+				 * it's actually ready to attach to a driver.
+				 * Our callers intend to immediately attach to
+				 * it. Wait until it's fully ready, as noted by
+				 * the PCI-specific PCI_DEV_ADDED flag.
+				 */
+				if (pci_dev_is_added(pci_dev))
+					return pci_dev;
+
+				dev_dbg(&pci_dev->dev, "found, but not yet added\n");
+				pci_dev_put(pci_dev);
+			}
+		}
+
+		msleep(interval_ms);
+	}
+
+	pr_err("Endpoint device for channel %d not found\n", ch_num);
+	return NULL;
+}
+#endif /* GOOG_USE_PWRCTRL */
+
 static int
 dhd_pcie_l1ss_ctrl(int enable, int ch_num)
 {
@@ -1704,9 +1956,11 @@ dhd_pcie_l1ss_ctrl(int enable, int ch_num)
 		return -ENODEV;
 	}
 
-	/* TODO: enable PCIE_LINK_STATE_CLKPM */
 	if (support_l1ss & enable) {
 		aspm_state = PCIE_LINK_STATE_L1 |
+#if IS_ENABLED(CONFIG_SOC_LGA)
+				PCIE_LINK_STATE_CLKPM |
+#endif /* CONFIG_SOC_LGA */
 				PCIE_LINK_STATE_L1_1 | PCIE_LINK_STATE_L1_2;
 	}
 
@@ -1723,7 +1977,11 @@ dhd_pcie_poweron(int ch_num)
 	u16 val;
 	static u8 speed;
 	struct pci_dev *pci_dev __free(pci_dev_put) = NULL;
-
+#if IS_ENABLED(CONFIG_SOC_LGA)
+	u16 ltr = 0x1003;	/* 3145728 ns */
+	u32 ltr_reg;
+	int pos;
+#endif /* CONFIG_SOC_LGA */
 	/*
 	 * First poweron will happen at the controller's max-link-speed as
 	 * configured in device tree.  Once link is up, EP will be queried
@@ -1739,9 +1997,19 @@ dhd_pcie_poweron(int ch_num)
 		if (ret)
 			return ret;
 
+#ifdef GOOG_USE_PWRCTRL
+		/*
+		 * pwrctrl might enumerate devices asynchronously. Poll for a
+		 * bit the first time around.
+		 */
+		pci_dev = dhd_wait_pcidev(ch_num);
+#else
 		pci_dev = dhd_get_pcidev(ch_num);
-		if (pci_dev == NULL)
+#endif
+		if (pci_dev == NULL) {
+			DHD_ERROR(("%s failed to get pci_dev\n", __FUNCTION__));
 			return 0;
+		}
 
 		if (!plat_suspended) {
 			DHD_INFO(("%s: platform already resumed\n", __func__));
@@ -1765,7 +2033,17 @@ dhd_pcie_poweron(int ch_num)
 			speed = fls(val) - 1;
 			DHD_INFO(("%s: Using GEN%d link speed\n", __FUNCTION__, speed));
 		}
+#if IS_ENABLED(CONFIG_SOC_LGA)
+		pos = pci_find_ext_capability(pci_dev, PCI_EXT_CAP_ID_LTR);
+		if (!pos)
+			return 0;
 
+		pci_read_config_dword(pci_dev, pos + PCI_LTR_MAX_SNOOP_LAT, &ltr_reg);
+
+		ltr_reg = (ltr << 16) | ltr;
+		pci_write_config_dword(pci_dev, pos + PCI_LTR_MAX_SNOOP_LAT, ltr_reg);
+		DHD_INFO(("%s: Default LTR value set to 3ms\n", __FUNCTION__));
+#endif /* CONFIG_SOC_LGA */
 		return 0;
 	}
 
@@ -1828,16 +2106,4 @@ dhd_pcie_l1_exit(int ch_num)
 {
 	return dhd_pcie_l1ss_ctrl(0, ch_num);
 }
-
-int dhd_plat_check_pcie_state(void)
-{
-	return google_pcie_link_status(pcie_ch_num);
-}
 #endif /* !IS_ENABLED(CONFIG_PCI_EXYNOS_GS) */
-
-#if IS_ENABLED(CONFIG_SOC_LGA)
-void dhd_plat_check_msi(void)
-{
-	return;
-}
-#endif /* IS_ENABLED(CONFIG_SOC_LGA) */

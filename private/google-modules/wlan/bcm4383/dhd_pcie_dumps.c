@@ -2,7 +2,7 @@
 * DHD PCIE for various dumps - all pcie related
 * register, intr, counter etc.. dumps and sdtc dumps
 *
-* Copyright (C) 2025, Broadcom.
+* Copyright (C) 2026, Broadcom.
 *
 *      Unless you and Broadcom execute a separate written software license
 * agreement governing use of this software, this software is licensed to you
@@ -1299,6 +1299,9 @@ dhd_bus_dump(dhd_pub_t *dhdp, struct bcmstrbuf *strbuf)
 	bcm_bprintf(strbuf, "d2h_intr_method -> %s d2h_intr_control -> %s\n",
 		dhdp->bus->d2h_intr_method ? "PCIE_MSI" : "PCIE_INTX",
 		dhdp->bus->d2h_intr_control ? "HOST_IRQ" : "D2H_INTMASK");
+
+	/* PCIe l1 entry time */
+	bcm_bprintf(strbuf, "pcie_l1_entry : 0x%x\n", dhdpcie_get_l1_entry_time(dhdp->bus));
 
 	bcm_bprintf(strbuf, "\n\nDB7 stats - db7_send_cnt: %d, db7_trap_cnt: %d, "
 		"max duration: %lld (%lld - %lld), db7_timing_error_cnt: %d\n",

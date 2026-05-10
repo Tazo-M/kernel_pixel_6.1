@@ -1,7 +1,7 @@
 /*
  * Basically selected code segments from usb-cdc.c and usb-rndis.c
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -308,6 +308,10 @@ static void dhd_blk_tsfl_handler(struct work_struct *work);
 #include <802.11.h>
 #endif /* DBG_PKT_MON */
 
+#ifdef DHD_DMPD
+#include <dhd_dmpd.h>
+#endif /* DHD_DMPD */
+
 #if defined(DHD_TCP_WINSIZE_ADJUST)
 static uint target_ports[MAX_TARGET_PORTS] = {20, 0, 0, 0, 0};
 static uint dhd_use_tcp_window_size_adjust = FALSE;
@@ -490,15 +494,18 @@ dhd_pub_t *g_dhd_pub;
 #include "dhd_bt_interface.h"
 #endif /* defined (BT_OVER_SDIO) */
 
+#ifdef DHD_EXYNOS_S2MPU
 #ifdef CONFIG_ARCH_EXYNOS
 #if IS_ENABLED(CONFIG_EXYNOS_S2MPU)
 #include <soc/samsung/exynos-s2mpu.h>
 #endif /* CONFIG_EXYNOS_S2MPU */
 #endif /* CONFIG_ARCH_EXYNOS */
+#endif /* DHD_EXYNOS_S2MPU */
 
 #ifdef WL_CFG80211
 #include <wl_cfgscan.h>
 #endif /* WL_CFG80211 */
+
 
 #ifdef WL_STATIC_IF
 bool dhd_is_static_ndev(dhd_pub_t *dhdp, struct net_device *ndev);
@@ -1139,6 +1146,7 @@ static int dhd_toe_set(dhd_info_t *dhd, int idx, uint32 toe_ol);
 void dhd_smmu_fault_handler(uint32 axid, ulong fault_addr);
 #endif /* DHD_MAP_LOGGING */
 
+#ifdef DHD_EXYNOS_S2MPU
 #ifdef CONFIG_ARCH_EXYNOS
 #if IS_ENABLED(CONFIG_EXYNOS_S2MPU)
 int s2mpufd_notifier_callback(struct s2mpufd_notifier_block *block,
@@ -1146,6 +1154,7 @@ int s2mpufd_notifier_callback(struct s2mpufd_notifier_block *block,
 static void dhd_module_s2mpu_register(struct device *dev);
 #endif /* CONFIG_EXYNOS_S2MPU */
 #endif /* CONFIG_ARCH_EXYNOS */
+#endif /* DHD_EXYNOS_S2MPU */
 #ifdef DHD_REGISTER_SMMU_FAULT_HANDLER
 extern int pcie_sysmmu_add_fault_handler(struct notifier_block *pcie_sysmmu_nb);
 static int sysmmu_notifier_callback(struct notifier_block *nb, unsigned long addr,
@@ -1156,9 +1165,9 @@ static struct notifier_block dhd_pcie_sysmmu_nb = {
 #endif /* DHD_REGISTER_SMMU_FAULT_HANDLER */
 
 static int dhd_suspend_resume_helper(struct dhd_info *dhd, int val, int force);
-#if defined(DHD_FILE_DUMP_EVENT) && defined(DHD_FW_COREDUMP)
+#if (defined(DHD_FILE_DUMP_EVENT) || defined(DHD_DMPD))&& defined(DHD_FW_COREDUMP)
 static void dhd_dump_proc(struct work_struct *work_data);
-#endif /* DHD_FILE_DUMP_EVENT && DHD_FW_COREDUMP */
+#endif /* (DHD_FILE_DUMP_EVENT || DHD_DMPD) && DHD_FW_COREDUMP */
 
 #define EVENTMSGS_EXT_STRUCT_SIZE_FLEX0        ((uint)(sizeof(eventmsgs_ext_t)))
 
@@ -5498,12 +5507,17 @@ dhd_set_monitor_ioctl(dhd_pub_t *dhdp, int ifidx, bool val)
 	if (ret != 0) {
 		DHD_ERROR(("%s Failed to set monitor mode, err %d\n",
 			__FUNCTION__, ret));
+		dhdp->monitor_iface_up = FALSE;
 	} else {
 		DHD_PRINT(("%s monitor mode %s\n",
 			__FUNCTION__, monitor ? "enabled" : "disabled"));
 		dhd->monitor_type[ifidx] = monitor;
 		/* FW will send the packet on 0 interface. so set for 0 interface too */
 		dhd->monitor_type[0] = monitor;
+		/* Set monitor_iface_up here,
+		 * so that if it is FALSE, any Rx packets will be dropped
+		 */
+		dhdp->monitor_iface_up = val;
 	}
 
 	return ret;
@@ -5555,11 +5569,13 @@ dhd_monitor_open(struct net_device *net)
 #endif /* DHD_ART */
 	dhd_pub_t *dhdp = &dhd->pub;
 	u8 ifidx = 0;
-#ifdef DHD_ART
 	struct net_device *primary_ndev = dhd_linux_get_primary_netdev(dhdp);
+#ifdef DHD_ART
 	struct bcm_cfg80211 *cfg = wl_get_cfg(primary_ndev);
 	struct wireless_dev *wdev = NULL;
 #endif /* DHD_ART */
+
+	BCM_REFERENCE(primary_ndev);
 
 	if (!dhd) {
 		DHD_ERROR(("%s: dhd info not available \n", __FUNCTION__));
@@ -5634,7 +5650,20 @@ dhd_monitor_open(struct net_device *net)
 		/* TODO_ART: Apply iovar on newly created ndev tx rate */
 	}
 #endif /* DHD_ART */
-	ret = dhd_set_monitor_ioctl(dhdp, ifidx, TRUE);
+
+#ifdef DHD_LPCAP
+	if (wldev_is_lpcap_active(primary_ndev)) {
+		dhd->monitor_type[ifidx] = TRUE;
+		/* FW will send the packet on 0 interface. so set for 0 interface too */
+		dhd->monitor_type[0] = TRUE;
+		dhdp->lpcap_active = TRUE;
+		DHD_PRINT(("%s lpcap mode enabled\n", __FUNCTION__));
+	} else
+#endif /* DHD_LPCAP */
+	{
+		ret = dhd_set_monitor_ioctl(dhdp, ifidx, TRUE);
+	}
+
 #ifdef DHD_ART
 exit:
 	if (ret) {
@@ -5664,6 +5693,7 @@ dhd_monitor_stop(struct net_device *net)
 #else
 	dhd_info_t *dhd = DHD_MON_DEV_INFO(net);
 #endif /* DHD_ART */
+	dhd_pub_t *dhdp = &dhd->pub;
 #ifdef DHD_ART
 	dhd_if_t *ifp = NULL;
 	struct net_device *primary_ndev = dhd_linux_get_primary_netdev(&dhd->pub);
@@ -5688,7 +5718,19 @@ dhd_monitor_stop(struct net_device *net)
 		ret = -ENODEV;
 		goto exit;
 	}
-	ret = dhd_set_monitor_ioctl(&dhd->pub, ifidx, FALSE);
+
+#ifdef DHD_LPCAP
+	if (FW_SUPPORTED(dhdp, lpcap)) {
+		dhd->monitor_type[ifidx] = FALSE;
+		/* FW will send the packet on 0 interface. so reset for 0 interface too */
+		dhd->monitor_type[0] = FALSE;
+		dhdp->lpcap_active = FALSE;
+		DHD_PRINT(("%s lpcap mode disabled\n", __FUNCTION__));
+	} else
+#endif /* DHD_LPCAP */
+	{
+		ret = dhd_set_monitor_ioctl(dhdp, ifidx, FALSE);
+	}
 	if (ret) {
 		DHD_ERROR(("%s: Set monitor mode IOCTL failed.\n", __FUNCTION__));
 	}
@@ -6352,6 +6394,7 @@ dhd_deferred_work_rte_log_time_sync(void *handle, void *event_info, u8 event)
 #endif /* DHD_H2D_LOG_TIME_SYNC */
 
 #define APF_PKT_DLOAD "apf_pkt_dload"
+#define APF_PKT_ADD "pkt_filter_add"
 
 int dhd_ioctl_process(dhd_pub_t *pub, int ifidx, dhd_ioctl_t *ioc, void *data_buf)
 {
@@ -7154,10 +7197,10 @@ dhd_stop(struct net_device *net)
 		}
 	}
 #endif /* SHOW_LOGTRACE */
-#ifdef DHD_DEBUGABILITY_LOG_DUMP_RING
+#if defined(DHD_DEBUGABILITY_LOG_DUMP_RING) && !defined(DHD_DMPD)
 	/* Stop all ring buffer */
 	dhd_os_reset_logging(&dhd->pub);
-#endif
+#endif /* DHD_DEBUGABILITY_LOG_DUMP_RING && !DHD_DMPD */
 #ifdef DHD_PKT_LOGGING_DBGRING
 	if (dhd_pktlog_ring_reinit(&dhd->pub) != BCME_OK) {
 		DHD_ERROR(("%s: dhd_pktlog_ring_reinit() error.\n", __FUNCTION__));
@@ -7503,9 +7546,9 @@ dhd_open(struct net_device *net)
 #ifdef DHD_SDTC_ETB_DUMP
 	dhd->pub.collect_sdtc = FALSE;
 #endif /* DHD_SDTC_ETB_DUMP */
-#if defined(DHD_FILE_DUMP_EVENT) && defined(DHD_FW_COREDUMP)
+#if (defined(DHD_FILE_DUMP_EVENT) || defined(DHD_DMPD))&& defined(DHD_FW_COREDUMP)
 	dhd_set_dump_status(&dhd->pub, DUMP_NOT_READY);
-#endif /* DHD_FILE_DUMP_EVENT && DHD_FW_COREDUMP */
+#endif /* (DHD_FILE_DUMP_EVENT || DHD_DMPD) && DHD_FW_COREDUMP */
 
 #if defined(OEM_ANDROID) && !defined(WL_CFG80211)
 	/*
@@ -10102,6 +10145,11 @@ dhd_attach(osl_t *osh, struct dhd_bus *bus, uint bus_hdrlen)
 		DHD_ERROR(("%s debug module attach failed\n", __FUNCTION__));
 		goto fail;
 	}
+
+#ifdef DHD_DMPD
+	dhd_dmpd_attach(&dhd->pub);
+#endif /* DHD_DMPD */
+
 #ifdef DEBUGABILITY
 #if !defined(OEM_ANDROID) && defined(SHOW_LOGTRACE)
 	/* enable verbose ring to support dump_trace_buf */
@@ -10576,18 +10624,20 @@ dhd_attach(osl_t *osh, struct dhd_bus *bus, uint bus_hdrlen)
 #ifdef WL_CFGVENDOR_SEND_ALERT_EVENT
 	INIT_WORK(&dhd->dhd_alert_process_work, dhd_alert_process);
 #endif /* WL_CFGVENDOR_SEND_ALERT_EVENT */
+#ifdef DHD_EXYNOS_S2MPU
 #ifdef CONFIG_ARCH_EXYNOS
 #if IS_ENABLED(CONFIG_EXYNOS_S2MPU)
 	dhd_module_s2mpu_register(dhd_bus_to_dev(bus));
 #endif /* CONFIG_EXYNOS_S2MPU */
 #endif /* CONFIG_ARCH_EXYNOS */
+#endif /* DHD_EXYNOS_S2MPU */
 #ifdef DHD_REGISTER_SMMU_FAULT_HANDLER
 	pcie_sysmmu_add_fault_handler(&dhd_pcie_sysmmu_nb);
 #endif /* DHD_REGISTER_SMMU_FAULT_HANDLER */
-#if defined(DHD_FILE_DUMP_EVENT) && defined(DHD_FW_COREDUMP)
+#if (defined(DHD_FILE_DUMP_EVENT) || defined(DHD_DMPD)) && defined(DHD_FW_COREDUMP)
 	OSL_ATOMIC_SET(dhd->pub.osh, &dhd->dump_status, DUMP_NOT_READY);
 	INIT_WORK(&dhd->dhd_dump_proc_work, dhd_dump_proc);
-#endif /* DHD_FILE_DUMP_EVENT && DHD_FW_COREDUMP */
+#endif /* (DHD_FILE_DUMP_EVENT || DHD_DMPD) && DHD_FW_COREDUMP */
 	return &dhd->pub;
 
 fail:
@@ -15139,7 +15189,7 @@ exit:
 
 	return ret;
 }
-#endif /* DHD_FILE_DUMP_EVENT && DHD_FW_CORE_DUMP */
+#endif /* DHD_FILE_DUMP_EVENT && DHD_FW_COREDUMP */
 
 #ifdef ARP_OFFLOAD_SUPPORT
 /* add or remove AOE host ip(s) (up to 8 IPs on the interface)  */
@@ -15911,6 +15961,10 @@ void dhd_detach(dhd_pub_t *dhdp)
 #endif /* CONFIG_HAS_EARLYSUSPEND && DHD_USE_EARLYSUSPEND */
 
 	if (dhdp->dbg) {
+#ifdef DHD_DMPD
+		dhd_dmpd_detach(dhdp);
+#endif /* DHD_DMPD */
+
 #ifdef DEBUGABILITY
 #ifdef DBG_PKT_MON
 		dhd_os_dbg_detach_pkt_monitor(dhdp);
@@ -16300,9 +16354,9 @@ void dhd_detach(dhd_pub_t *dhdp)
 #ifdef WL_CFGVENDOR_SEND_ALERT_EVENT
 	dhd_cancel_work_sync(&dhd->dhd_alert_process_work);
 #endif /* WL_CFGVENDOR_SEND_ALERT_EVENT */
-#if defined(DHD_FILE_DUMP_EVENT) && defined(DHD_FW_COREDUMP)
+#if (defined(DHD_FILE_DUMP_EVENT) || defined(DHD_DMPD)) && defined(DHD_FW_COREDUMP)
 	dhd_cancel_work_sync(&dhd->dhd_dump_proc_work);
-#endif /* DHD_FILE_DUMP_EVENT && DHD_FW_COREDUMP */
+#endif /* (DHD_FILE_DUMP_EVENT || DHD_DMPD) && DHD_FW_COREDUMP */
 } /* dhd_detach */
 
 void
@@ -16779,10 +16833,6 @@ dhd_os_d3ack_wait(dhd_pub_t *pub, uint *condition)
 #endif /* BCMSLTGT */
 
 	timeout = wait_event_timeout(dhd->d3ack_wait, (*condition), timeout);
-#if IS_ENABLED(CONFIG_SOC_LGA)
-	DHD_ERROR(("d3ack_wait %d\n", timeout));
-	dhd_plat_check_msi();
-#endif
 
 	return timeout;
 }
@@ -18736,7 +18786,10 @@ _dhd_apf_add_filter(struct net_device *ndev, uint32 filter_id, u8 *program, uint
 	char *buf = NULL;
 	u32 cmd_len, buf_len, max_len;
 	int ifidx, ret = BCME_OK;
-	char cmd[] = APF_PKT_DLOAD;
+	char cmd[WLC_IOCTL_SMLEN];
+#ifdef WL_CFG80211
+	struct bcm_cfg80211 *cfg = wl_get_cfg(dhd_linux_get_primary_netdev(dhdp));
+#endif /* WL_CFG80211 */
 
 	ifidx = dhd_net2idx(dhd, ndev);
 	if (ifidx == DHD_BAD_IF) {
@@ -18745,7 +18798,16 @@ _dhd_apf_add_filter(struct net_device *ndev, uint32 filter_id, u8 *program, uint
 		goto exit;
 	}
 
-	cmd_len = sizeof(cmd);
+#ifdef WL_CFG80211
+	if (wl_is_feature_supported(cfg, CFG80211_FEAT_LGCY_APF)) {
+		strcpy(cmd, APF_PKT_ADD);
+	} else
+#endif
+	{
+		strcpy(cmd, APF_PKT_DLOAD);
+	}
+
+	cmd_len = strlen(cmd) + 1;
 
 	/* Check if the program_len is more than the expected len or if the program is NULL,
 	 * then return from here.
@@ -18789,8 +18851,15 @@ _dhd_apf_add_filter(struct net_device *ndev, uint32 filter_id, u8 *program, uint
 		goto exit;
 	}
 
-	ret = dhd_download_blob(dhdp, (uint8 *)buf + strlen(cmd) + 1,
+#ifdef WL_CFG80211
+	if (wl_is_feature_supported(cfg, CFG80211_FEAT_LGCY_APF)) {
+		ret = dhd_wl_ioctl_cmd(dhdp, WLC_SET_VAR, buf, buf_len, TRUE, ifidx);
+	} else
+#endif
+	{
+		ret = dhd_download_blob(dhdp, (uint8 *)buf + strlen(cmd) + 1,
 			buf_len - (strlen(cmd) + 1), cmd, ifidx);
+	}
 	if (unlikely(ret)) {
 		DHD_ERROR(("%s: failed to add APF filter, id=%d, ret=%d\n", __FUNCTION__,
 			filter_id, ret));
@@ -21405,9 +21474,9 @@ dhd_mem_dump(void *handle, void *event_info, u8 event)
 	dhd_pub_t *dhdp = NULL;
 	unsigned long flags = 0;
 #if defined(WL_CFG80211) && defined(DHD_LOG_DUMP)
-#if defined(DHD_FILE_DUMP_EVENT) || defined(DHD_DEBUGABILITY_DEBUG_DUMP)
+#if defined(DHD_FILE_DUMP_EVENT) || defined(DHD_DMPD)
 	log_dump_type_t type = DLD_BUF_TYPE_ALL;
-#endif /* DHD_FILE_DUMP_EVENT || DHD_DEBUGABILITY_DEBUG_DUMP */
+#endif /* DHD_FILE_DUMP_EVENT || DHD_DMPD */
 #endif /* WL_CFG80211 && DHD_LOG_DUMP */
 
 #if (defined(WL_CFG80211) && defined(DHD_FILE_DUMP_EVENT)) || \
@@ -21418,12 +21487,15 @@ dhd_mem_dump(void *handle, void *event_info, u8 event)
 #ifdef DHD_COREDUMP
 	char pc_fn[DHD_FUNC_STR_LEN] = "\0";
 	char lr_fn[DHD_FUNC_STR_LEN] = "\0";
+#ifdef DHD_DMPD
+	char reason[DHD_MEMDUMP_LONGSTR_LEN];
+#endif /* DHD_DMPD */
 	trap_t *tr;
 	bool collect_coredump = FALSE;
 	char trap_code[DHD_TRAP_CODE_LEN] = {0};
 	char trap_subcode[DHD_TRAP_CODE_LEN] = {0};
 	char trap_str[DHD_TRAP_STR_LEN] = {0};
-	int written_len;
+	int written_len = 0;
 	uint32 uc_status;
 	uint8 ewp_init_state;
 #endif /* DHD_COREDUMP */
@@ -21593,7 +21665,7 @@ dhd_mem_dump(void *handle, void *event_info, u8 event)
 		dhd_bus_set_linkdown(dhdp, TRUE);
 	}
 
-#if defined(WL_CFG80211) && (defined(DHD_FILE_DUMP_EVENT) || defined(DHD_DEBUGABILITY_DEBUG_DUMP))
+#if defined(WL_CFG80211) && (defined(DHD_FILE_DUMP_EVENT) || defined(DHD_DMPD))
 	if (dhdp->memdump_enabled == DUMP_MEMONLY) {
 		DHD_ERROR(("%s: Force BUG_ON for memdump_enabled:%d\n",
 			__FUNCTION__, dhdp->memdump_enabled));
@@ -21606,6 +21678,24 @@ dhd_mem_dump(void *handle, void *event_info, u8 event)
 			__FUNCTION__));
 	}
 #endif /* DHD_LOG_DUMP */
+
+#ifdef DHD_COREDUMP
+	bzero(dhdp->memdump_str, DHD_MEMDUMP_LONGSTR_LEN);
+	if (memdump_type == DUMP_TYPE_RESUMED_ON_TIMEOUT ||
+			memdump_type == DUMP_TYPE_D3_ACK_TIMEOUT) {
+		subtype = dhdp->d2h_timeout_subtype;
+	}
+	dhd_convert_memdump_type_to_str(memdump_type, dhdp->memdump_str,
+		DHD_MEMDUMP_LONGSTR_LEN, subtype);
+	written_len = strlen(dhdp->memdump_str);
+#ifdef DHD_DMPD
+	strlcpy(reason, dhdp->memdump_str, sizeof(reason));
+#endif /* DHD_DMPD */
+#endif /* DHD_COREDUMP */
+
+#ifdef DHD_DMPD
+	dhd_debug_dump_to_ring(dhdp, reason);
+#endif /* DHD_DMPD */
 
 #if defined(DHD_FILE_DUMP_EVENT)
 	ret = dhd_wait_for_file_dump(dhdp);
@@ -21627,21 +21717,10 @@ dhd_mem_dump(void *handle, void *event_info, u8 event)
 #endif /* BOARD_HIKEY || BOARD_STB */
 	}
 	dhdp->skip_memdump_map_read = FALSE;
-#elif defined(DHD_DEBUGABILITY_DEBUG_DUMP)
-	dhd_debug_dump_to_ring(dhdp);
 #endif /* DHD_FILE_DUMP_EVENT */
-#endif /* WL_CFG80211 && (DHD_FILE_DUMP_EVENT || DHD_DEBUGABILITY_DEBUG_DUMP) */
+#endif /* WL_CFG80211 && (DHD_FILE_DUMP_EVENT || DHD_DMPD) */
 
 #ifdef DHD_COREDUMP
-	bzero(dhdp->memdump_str, DHD_MEMDUMP_LONGSTR_LEN);
-	if (memdump_type == DUMP_TYPE_RESUMED_ON_TIMEOUT ||
-			memdump_type == DUMP_TYPE_D3_ACK_TIMEOUT) {
-		subtype = dhdp->d2h_timeout_subtype;
-	}
-	dhd_convert_memdump_type_to_str(memdump_type, dhdp->memdump_str,
-		DHD_MEMDUMP_LONGSTR_LEN, subtype);
-	written_len = strlen(dhdp->memdump_str);
-
 	if (dhdp->dongle_trap_occured) {
 		tr = &dhdp->last_trap_info;
 		dhd_lookup_map(dhdp->osh, map_path,
@@ -21733,6 +21812,16 @@ dhd_mem_dump(void *handle, void *event_info, u8 event)
 		dhdp->collect_fis = FALSE;
 	}
 #endif /* DHD_SSSR_DUMP */
+
+#ifdef DHD_DMPD
+	dhd_dmpd_urgent_sendup(dhdp);
+	/* give a chance pullreq workq to get scheduled */
+	OSL_SLEEP(20);
+	dhd_dmpd_send_log_dump_event(reason);
+
+	/* finished dump. update dump_in_progress state */
+	dhd_set_dump_status(dhdp, DUMP_READY);
+#endif /* DHD_DMPD */
 
 	/*
 	 * If kernel does not have file write access enabled
@@ -21921,9 +22010,9 @@ int
 dhd_export_debug_data(void *mem_buf, void *fp, const void *user_buf, uint32 buf_len, void *pos)
 {
 	int ret = BCME_OK;
-#ifdef DHD_DEBUGABILITY_DEBUG_DUMP
+#ifdef DHD_DMPD
 	struct dhd_dbg_ring_buf *ring_buf;
-#endif /* DHD_DEBUGABILITY_DEBUG_DUMP */
+#endif /* DHD_DMPD */
 
 	if (fp) {
 		ret = dhd_vfs_write(fp, mem_buf, buf_len, (loff_t *)pos);
@@ -21958,7 +22047,7 @@ dhd_export_debug_data(void *mem_buf, void *fp, const void *user_buf, uint32 buf_
 		}
 		(*(int *)pos) += buf_len;
 	}
-#ifdef DHD_DEBUGABILITY_DEBUG_DUMP
+#ifdef DHD_DMPD
 	else {
 		ring_buf = &g_ring_buf;
 		if (ring_buf->dhd_pub) {
@@ -21969,7 +22058,7 @@ dhd_export_debug_data(void *mem_buf, void *fp, const void *user_buf, uint32 buf_
 			}
 		}
 	}
-#endif /* DHD_DEBUGABILITY_DEBUG_DUMP */
+#endif /* DHD_DMPD */
 exit:
 	return ret;
 }
@@ -25988,6 +26077,7 @@ void *dhd_irq_to_desc(unsigned int irq)
 	return (void *)desc;
 }
 
+#ifdef DHD_EXYNOS_S2MPU
 #ifdef CONFIG_ARCH_EXYNOS
 #if IS_ENABLED(CONFIG_EXYNOS_S2MPU)
 /*
@@ -26028,6 +26118,7 @@ static void dhd_module_s2mpu_register(struct device *dev)
 }
 #endif /* CONFIG_EXYNOS_S2MPU */
 #endif /* CONFIG_ARCH_EXYNOS */
+#endif /* DHD_EXYNOS_S2MPU */
 
 #ifdef DHD_REGISTER_SMMU_FAULT_HANDLER
 #define SYSMMU_NOTIFY_SKIP_PANIC 3
@@ -26084,7 +26175,7 @@ bool dhd_get_napi_sched_cnt(dhd_pub_t *dhdp,
 }
 #endif /* TPUT_DEBUG_DUMP */
 
-#if defined(DHD_FILE_DUMP_EVENT) && defined(DHD_FW_COREDUMP)
+#if (defined(DHD_FILE_DUMP_EVENT) || defined(DHD_DMPD)) && defined(DHD_FW_COREDUMP)
 dhd_dongledump_status_t dhd_get_dump_status(dhd_pub_t *pub)
 {
 	dhd_info_t *dhd = (dhd_info_t *)(pub->info);
@@ -26127,7 +26218,7 @@ static void dhd_dump_proc(struct work_struct *work_data)
 	DHD_BUS_BUSY_CLEAR_IN_SYSFS_DUMP(dhdp);
 	DHD_GENERAL_UNLOCK(dhdp, flags);
 }
-#endif /* DHD_FILE_DUMP_EVENT && DHD_FW_COREDUMP */
+#endif /* (DHD_FILE_DUMP_EVENT || DHD_DMPD) && DHD_FW_COREDUMP */
 
 #if defined(SUPPORT_MULTIPLE_REVISION)
 void

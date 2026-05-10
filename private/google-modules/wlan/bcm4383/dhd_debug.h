@@ -1,7 +1,7 @@
 /*
  * DHD debugability header file
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -83,10 +83,10 @@ enum {
 #define ECNTRS_RING_SIZE		(1 * 1024 * 1024)
 
 #define DEBUG_DUMP_RING1_NAME		"debug_dump1_"
-#define DEBUG_DUMP_RING1_SIZE		(2 * 1024 * 1024)
+#define DEBUG_DUMP_RING1_SIZE		(3 * 1024 * 1024)
 
 #define DEBUG_DUMP_RING2_NAME		"debug_dump2_"
-#define DEBUG_DUMP_RING2_SIZE		(2 * 1024 * 1024)
+#define DEBUG_DUMP_RING2_SIZE		(3 * 1024 * 1024)
 
 #define MEM_DUMP_RING_NAME		"mem_dump"
 #define MEM_DUMP_RING_SIZE		(3 * 1024 * 1024)
@@ -900,7 +900,7 @@ extern int dhd_dbg_send_urgent_evt(dhd_pub_t *dhdp, const void *data, const uint
 extern void dhd_dbg_verboselog_printf(dhd_pub_t *dhdp, prcd_event_log_hdr_t *plog_hdr,
 	void *raw_event_ptr, uint32 *log_ptr, uint32 logset, uint16 block, bool coex_log);
 int dhd_dbg_pull_from_ring(dhd_pub_t *dhdp, int ring_id, void *data, uint32 buf_len,
-	int *num_entries);
+	int *num_entries, bool strip_hdr);
 int dhd_dbg_pull_single_from_ring(dhd_pub_t *dhdp, int ring_id, void *data, uint32 buf_len,
 	bool strip_header);
 #ifdef DHD_PKT_LOGGING_DBGRING
@@ -908,9 +908,9 @@ int dhd_dbg_update_to_ring(dhd_pub_t *dhdp, void *ring, uint32 w_len);
 int dhd_dbg_pull_from_pktlog(dhd_pub_t *dhdp, int ring_id, void *data, uint32 buf_len);
 void dhd_os_dbg_urgent_pullreq(void *os_priv, int ring_id);
 #endif /* DHD_PKT_LOGGING_DBGRING */
-#ifdef DHD_DEBUGABILITY_DEBUG_DUMP
+#ifdef DHD_DMPD
 int dhd_debug_dump_ring_push(dhd_pub_t *dhdp, int ring_id, uint32 len, void *data);
-#endif /* DHD_DEBUGABILITY_DEBUG_DUMP */
+#endif /* DHD_DMPD */
 int dhd_dbg_push_to_ring(dhd_pub_t *dhdp, int ring_id, dhd_dbg_ring_entry_t *hdr,
 		void *data);
 int __dhd_dbg_get_ring_status(dhd_dbg_ring_t *ring, dhd_dbg_ring_status_t *ring_status);
@@ -958,6 +958,9 @@ extern int dhd_os_dbg_register_urgent_notifier(dhd_pub_t *dhdp,
 extern int dhd_os_start_logging(dhd_pub_t *dhdp, char *ring_name, int log_level,
 		int flags, int time_intval, int threshold);
 extern int dhd_os_reset_logging(dhd_pub_t *dhdp);
+#ifdef DHD_DMPD
+extern int dhd_os_stop_logging(dhd_pub_t *dhdp, int ring_id);
+#endif /* DHD_DMPD */
 extern int dhd_os_suppress_logging(dhd_pub_t *dhdp, bool suppress);
 
 extern int dhd_os_get_ring_status(dhd_pub_t *dhdp, int ring_id,

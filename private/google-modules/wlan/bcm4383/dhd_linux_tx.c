@@ -2,7 +2,7 @@
  * Broadcom Dongle Host Driver (DHD),
  * Linux-specific network interface for transmit(tx) path
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -1076,7 +1076,7 @@ dhd_txcomplete(dhd_pub_t *dhdp, void *txp, bool success)
 	}
 
 	pkt_len = PKTLEN(dhd->pub.osh, txp);
-	DHD_LOG_PKT(dhdp->logger, type, txp, pkt_len, FILTER_TYPE_DATA);
+	DHD_LOG_PKT(dhdp->logger, LOG_TYPE_DATA_PKT, txp, pkt_len);
 }
 
 void
@@ -1345,6 +1345,7 @@ dhd_handle_pktdata(dhd_pub_t *dhdp, int ifidx, void *pkt, uint8 *pktdata, uint32
 	bool verbose_logging = FALSE;
 	dhd_dbg_ring_t *ring;
 	ring = &dhdp->dbg->dbg_rings[PACKET_LOG_RING_ID];
+	BCM_REFERENCE(verbose_logging);
 #endif /* DHD_PKT_LOGGING_DBGRING */
 
 	if (!pktdata || pktlen < ETHER_HDR_LEN) {

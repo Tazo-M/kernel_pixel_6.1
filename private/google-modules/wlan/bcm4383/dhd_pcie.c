@@ -1,7 +1,7 @@
 /*
  * DHD Bus Module for PCIE
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -141,6 +141,10 @@
 /* FLR setting */
 #define PCIE_FLR_CAPAB_BIT		28
 #define PCIE_FUNCTION_LEVEL_RESET_BIT	15
+
+#if IS_ENABLED(CONFIG_SOC_LGA)
+#define PCIEREG_L1_ENTRY_TIME_EXT 0x6904b0a0
+#endif /* CONFIG_SOC_LGA */
 
 #ifdef BCMQT_HW
 int cc_wd_reset = TRUE;
@@ -1882,16 +1886,7 @@ dhdpcie_bus_isr(dhd_bus_t *bus)
 			break;
 		}
 
-		/*
-		 * For MSI case, skip reading chip intstatus as
-		 * well as cfg intstatus (for CTO) from ISR.
-		 * The cfg intstatus will be read in DPC.
-		 */
-		if (bus->d2h_intr_method == PCIE_MSI) {
-			/* For MSI, as intstatus is cleared by firmware, no need to read */
-			goto skip_intstatus_read;
-		}
-
+#ifdef DHD_CHECK_CTO_FROM_ISR
 		if (PCIECTO_ENAB(bus)) {
 			if (dhdpcie_check_for_cto(bus) != BCME_OK) {
 				/* Disable further PCIe interrupts */
@@ -1900,6 +1895,17 @@ dhdpcie_bus_isr(dhd_bus_t *bus)
 #endif
 				break;
 			}
+		}
+#endif /* DHD_CHECK_CTO_FROM_ISR */
+
+		/*
+		 * For MSI case, skip reading chip intstatus as
+		 * well as cfg intstatus (for CTO) from ISR.
+		 * The cfg intstatus will be read in DPC.
+		 */
+		if (bus->d2h_intr_method == PCIE_MSI) {
+			/* For MSI, as intstatus is cleared by firmware, no need to read */
+			goto skip_intstatus_read;
 		}
 
 		intstatus = dhdpcie_bus_intstatus(bus);
@@ -5057,6 +5063,7 @@ dhdpcie_get_link_state(dhd_bus_t *bus)
 		goto exit;
 	}
 
+	DHD_PRINT(("%s: Check cfg bar registers\n", __FUNCTION__));
 	/* check for pcie link down and link reset */
 	base_addr0 = dhd_pcie_config_read(bus, PCI_CFG_BAR0, sizeof(uint32));
 	base_addr1 = dhd_pcie_config_read(bus, PCI_CFG_BAR1, sizeof(uint32));
@@ -5072,9 +5079,9 @@ dhdpcie_get_link_state(dhd_bus_t *bus)
 		dhd_bus_set_linkdown(bus->dhd, TRUE);
 		goto exit;
 	}
-	if ((base_addr0 == PCI_CFG_BAR0_RESET_VAL) || (base_addr1 == PCI_CFG_BAR1_RESET_VAL)) {
-		DHD_PRINT(("%s: pcie link reset: config space base_addr0=0x%x, base_addr1=0x%x\n",
-			__FUNCTION__, base_addr0, base_addr1));
+	if (base_addr0 == PCI_CFG_BAR0_RESET_VAL) {
+		DHD_PRINT(("%s: pcie link reset: config space base_addr0=0x%xn",
+			__FUNCTION__, base_addr0));
 		link_state = DHD_PCIE_LINK_RESET;
 		goto exit;
 	}
@@ -5807,9 +5814,9 @@ dhdpcie_get_mem_dump(dhd_bus_t *bus)
 	int start = 0;
 	uint8 *p_buf = NULL;
 
-#if defined(DHD_FILE_DUMP_EVENT) && defined(DHD_FW_COREDUMP)
+#if (defined(DHD_FILE_DUMP_EVENT) || defined(DHD_DMPD) && defined(DHD_FW_COREDUMP))
 	dhd_dongledump_status_t dump_status;
-#endif /* DHD_FILE_DUMP_EVENT && DHD_FW_COREDUMP */
+#endif /* (DHD_FILE_DUMP_EVENT || DHD_DMPD) && DHD_FW_COREDUMP */
 
 	DHD_PRINT(("%s: enter\n", __FUNCTION__));
 	if (!bus) {
@@ -5862,12 +5869,12 @@ dhdpcie_get_mem_dump(dhd_bus_t *bus)
 		goto exit;
 	}
 
-#if defined(DHD_FILE_DUMP_EVENT) && defined(DHD_FW_COREDUMP)
+#if (defined(DHD_FILE_DUMP_EVENT) || defined(DHD_DMPD) && defined(DHD_FW_COREDUMP))
 	dump_status = dhd_get_dump_status(bus->dhd);
 	if (dump_status != DUMP_IN_PROGRESS) {
 		dhd_set_dump_status(bus->dhd, DUMP_IN_PROGRESS);
 	}
-#endif /* DHD_FILE_DUMP_EVENT && DHD_FW_COREDUMP */
+#endif /* (DHD_FILE_DUMP_EVENT || DHD_DMPD) && DHD_FW_COREDUMP */
 
 	ret = dhdpcie_read_dnglbp(bus, start, size, p_buf);
 	if (ret) {
@@ -5875,11 +5882,11 @@ dhdpcie_get_mem_dump(dhd_bus_t *bus)
 	}
 
 exit:
-#if defined(DHD_FILE_DUMP_EVENT) && defined(DHD_FW_COREDUMP)
+#if (defined(DHD_FILE_DUMP_EVENT) || defined(DHD_DMPD) && defined(DHD_FW_COREDUMP))
 	if (ret != BCME_OK) {
 		dhd_set_dump_status(bus->dhd, DUMP_FAILURE);
 	}
-#endif /* DHD_FILE_DUMP_EVENT && DHD_FW_COREDUMP */
+#endif /* (DHD_FILE_DUMP_EVENT || DHD_DMPD) && DHD_FW_COREDUMP */
 
 	return ret;
 }
@@ -10833,8 +10840,8 @@ dhd_recover_timeout_by_scheduling_dpc(struct dhd_bus *bus)
 
 	if (dhd_prot_check_pending_ctrl_cmpls(bus->dhd)) {
 		if (bus->rot_consec_retry < DHD_MAX_ROT_RETRY_COUNT) {
-			DHD_PRINT(("##### %s: scheduling dpc again : retry_cnt - %d #####\n",
-				__FUNCTION__, bus->rot_dpc_sched_count));
+			DHD_PRINT(("## %s: scheduling dpc again: rot_consec_retry:%d %d ##\n",
+				__FUNCTION__, bus->rot_consec_retry, bus->rot_dpc_sched_count));
 			dhd_pcie_intr_count_dump(bus->dhd);
 			dhd_print_tasklet_status(bus->dhd);
 			dhd_prot_ctrl_info_print(bus->dhd);
@@ -10843,8 +10850,8 @@ dhd_recover_timeout_by_scheduling_dpc(struct dhd_bus *bus)
 			bus->rot_dpc_sched_count++;
 			bus->rot_consec_retry++;
 		} else {
-			DHD_ERROR(("%s: ROT MAX RETRY reached : %d",
-				__FUNCTION__, bus->rot_dpc_sched_count));
+			DHD_ERROR(("%s: ROT MAX RETRY(%d) reached : %d",
+				__FUNCTION__, DHD_MAX_ROT_RETRY_COUNT, bus->rot_consec_retry));
 		}
 	} else {
 		DHD_PRINT(("%s: no pend items in CtrlCpl ring\n",
@@ -10947,6 +10954,9 @@ dhdpcie_bus_suspend(struct dhd_bus *bus, bool state, bool byint)
 	uint32 d2h_mb_data = 0;
 	uint32 zero = 0;
 #endif /* DHD_PCIE_NATIVE_RUNTIMEPM */
+#if IS_ENABLED(CONFIG_SOC_LGA)
+	uint32 base_addr0;
+#endif /* CONFIG_SOC_LGA */
 
 	if (bus->dhd == NULL) {
 		DHD_ERROR(("bus not inited\n"));
@@ -10984,6 +10994,11 @@ dhdpcie_bus_suspend(struct dhd_bus *bus, bool state, bool byint)
 		DHD_ERROR(("Bus is already in RESUME state.\n"));
 		return BCME_OK;
 	}
+#if IS_ENABLED(CONFIG_SOC_LGA)
+	DHD_PRINT(("%s: .. ", __FUNCTION__));
+	base_addr0 = dhd_pcie_config_read(bus, 0x10, sizeof(uint32));
+	DHD_PRINT(("base_addr0=0x%x\n", base_addr0));
+#endif /* CONFIG_SOC_LGA */
 
 	if (state) {
 
@@ -11126,10 +11141,6 @@ dhdpcie_bus_suspend(struct dhd_bus *bus, bool state, bool byint)
 		 */
 #ifdef PCIE_INB_DW
 		if (INBAND_DW_ENAB(bus)) {
-#if IS_ENABLED(CONFIG_SOC_LGA)
-			DHD_ERROR(("d3_inform:send\n"));
-			dhd_plat_check_msi();
-#endif
 			DHD_BUS_INB_DW_LOCK(bus->inb_lock, flags);
 			DHD_RPM(("%s: Before D3_INFORM inband_dw_state:%d\n",
 				__FUNCTION__, dhdpcie_bus_get_pcie_inband_dw_state(bus)));
@@ -11672,6 +11683,25 @@ dhdpcie_set_l1_entry_time(struct dhd_bus *bus, int l1_entry_time)
 		reg_val);
 
 	return 0;
+}
+
+/* get pcie l1 entry time: dhd pciereg 0x1004[22:16] */
+int32
+dhdpcie_get_l1_entry_time(struct dhd_bus *bus)
+{
+	int32 int_val = 0;
+	ASSERT(bus && bus->sih);
+
+	if (!bus->is_linkdown) {
+		si_corereg(bus->sih, bus->sih->buscoreidx, PCIE_REG_OFF(ConfigIndAddr), ~0,
+			0x1004);
+		int_val = si_corereg(bus->sih, bus->sih->buscoreidx,
+			PCIE_REG_OFF(ConfigIndData), 0, 0);
+	} else {
+		DHD_ERROR(("%s: bus link down\n", __FUNCTION__));
+	}
+
+	return int_val;
 }
 
 static uint32
@@ -14081,6 +14111,7 @@ BCMFASTPATH(dhd_bus_dpc)(struct dhd_bus *bus)
 		}
 	}
 
+#ifndef DHD_CHECK_CTO_FROM_ISR
 	/* For MSI case, check for CTO vi cfg INTSTATUS from DPC for non rescheduled case,
 	 * to avoid more time in ISR.
 	 */
@@ -14089,7 +14120,7 @@ BCMFASTPATH(dhd_bus_dpc)(struct dhd_bus *bus)
 			return 0;
 		}
 	}
-
+#endif /* DHD_CHECK_CTO_FROM_ISR */
 	DHD_GENERAL_LOCK(bus->dhd, flags);
 	/* Check for only DHD_BUS_DOWN and not for DHD_BUS_DOWN_IN_PROGRESS
 	 * to avoid IOCTL Resumed On timeout when ioctl is waiting for response
@@ -16108,6 +16139,17 @@ static void dhdpcie_bus_post_init_quirks(dhd_bus_t *bus)
 }
 #endif /* __linux__ */
 
+#if IS_ENABLED(CONFIG_SOC_LGA)
+static void dhdpcie_bus_check_l1_entry_time(dhd_bus_t *bus)
+{
+	int32 val = dhdpcie_get_l1_entry_time(bus);
+	if (val != PCIEREG_L1_ENTRY_TIME_EXT) {
+		DHD_ERROR(("%s : Error with pcie_l1_entry 0x%x (expected 0x%x)\n",
+			__FUNCTION__, val, PCIEREG_L1_ENTRY_TIME_EXT));
+	}
+}
+#endif /* CONFIG_SOC_LGA */
+
 /**
  * Initialize bus module: prepare for communication with the dongle. Called after downloading
  * firmware into the dongle.
@@ -16260,6 +16302,10 @@ int dhd_bus_init(dhd_pub_t *dhdp, bool enforce_mutex)
 #if defined(__linux__)
 	dhdpcie_bus_post_init_quirks(bus);
 #endif /* __linux__ */
+
+#if IS_ENABLED(CONFIG_SOC_LGA)
+	dhdpcie_bus_check_l1_entry_time(bus);
+#endif /* CONFIG_SOC_LGA */
 
 exit:
 	if (ret) {
@@ -16710,6 +16756,7 @@ dhd_bus_flow_ring_create_response(dhd_bus_t *bus, uint16 flowid, int32 status)
 		DHD_ERROR(("%s: invalid flowid:%d alloc_max:%d fid_max:%d\n",
 			__FUNCTION__, flowid, bus->dhd->num_h2d_rings,
 			bus->dhd->max_tx_flowid));
+		return;
 	}
 
 	flow_ring_node = DHD_FLOW_RING(bus->dhd, flowid);
@@ -16817,6 +16864,7 @@ dhd_bus_flow_ring_delete_response(dhd_bus_t *bus, uint16 flowid, uint32 status)
 		DHD_ERROR(("%s: invalid flowid:%d alloc_max:%d fid_max:%d\n",
 			__FUNCTION__, flowid, bus->dhd->num_h2d_rings,
 			bus->dhd->max_tx_flowid));
+		return;
 	}
 
 	flow_ring_node = DHD_FLOW_RING(bus->dhd, flowid);
@@ -16900,6 +16948,7 @@ dhd_bus_flow_ring_flush_response(dhd_bus_t *bus, uint16 flowid, uint32 status)
 		DHD_ERROR(("%s: invalid flowid:%d alloc_max:%d fid_max:%d\n",
 			__FUNCTION__, flowid, bus->dhd->num_h2d_rings,
 			bus->dhd->max_tx_flowid));
+		return;
 	}
 
 	flow_ring_node = DHD_FLOW_RING(bus->dhd, flowid);

@@ -1,7 +1,7 @@
 /*
  * Linux DHD Bus Module for PCIE
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -874,6 +874,10 @@ static int dhdpcie_pm_resume(struct device *dev)
 	DHD_GENERAL_LOCK(bus->dhd, flags);
 	DHD_BUS_BUSY_SET_RESUME_IN_PROGRESS(bus->dhd);
 	DHD_GENERAL_UNLOCK(bus->dhd, flags);
+#ifdef DHD_ENABLE_L1SS_FROM_PM_COMPLETE
+	DHD_PRINT(("%s: Set system_resume_in_progress\n", __FUNCTION__));
+	bus->system_resume_in_progress = TRUE;
+#endif /* DHD_ENABLE_L1SS_FROM_PM_COMPLETE */
 
 	if (bus->dhd->up)
 		ret = dhdpcie_set_suspend_resume(bus, FALSE);
@@ -904,6 +908,17 @@ static void dhdpcie_pm_complete(struct device *dev)
 #endif /* WL_TWT */
 
 	bus->chk_pm = FALSE;
+
+#ifdef DHD_ENABLE_L1SS_FROM_PM_COMPLETE
+	DHD_PRINT(("%s: Clear system_resume_in_progress\n", __FUNCTION__));
+	bus->system_resume_in_progress = FALSE;
+
+	/*
+	 * Re-enable L1ss in Resume path. Implementation defalts to NOP
+	 * If need override in the paltform file
+	 */
+	dhd_plat_l1ss_ctrl(1);
+#endif /* DHD_ENABLE_L1SS_FROM_PM_COMPLETE */
 
 	return;
 }
@@ -1322,9 +1337,9 @@ static int dhdpcie_suspend_dev(struct pci_dev *dev)
 			__FUNCTION__, ret));
 	}
 
-#ifdef OEM_ANDROID
+#ifdef DHD_PCIE_RESUME_DELAY_WAR
 	dev->state_saved = FALSE;
-#endif /* OEM_ANDROID */
+#endif /* DHD_PCIE_RESUME_DELAY_WAR */
 
 	dhdpcie_suspend_dump_cfgregs(bus, "AFTER_EP_SUSPEND");
 	dhdpcie_suspend_dump_rc_cfgregs(bus, "AFTER_EP_SUSPEND");
@@ -1419,9 +1434,9 @@ static int dhdpcie_resume_dev(struct pci_dev *dev)
 		goto out;
 	}
 
-#ifdef OEM_ANDROID
+#ifdef DHD_PCIE_RESUME_DELAY_WAR
 	dev->state_saved = TRUE;
-#endif /* OEM_ANDROID */
+#endif /* DHD_PCIE_RESUME_DELAY_WAR  */
 
 	pci_restore_state(dev);
 
@@ -1433,7 +1448,13 @@ static int dhdpcie_resume_dev(struct pci_dev *dev)
 	 * Re-enable L1ss in Resume path. Implementation defalts to NOP
 	 * If need override in the paltform file
 	 */
+#ifdef DHD_ENABLE_L1SS_FROM_PM_COMPLETE
+	if (pch->bus->system_resume_in_progress == FALSE) {
+		dhd_plat_l1ss_ctrl(1);
+	}
+#else
 	dhd_plat_l1ss_ctrl(1);
+#endif /* DHD_ENABLE_L1SS_FROM_PM_COMPLETE */
 
 
 out:
@@ -1655,6 +1676,11 @@ int dhdpcie_pci_suspend_resume(dhd_bus_t *bus, bool state)
 		}
 		if (!rc) {
 			rc = dhdpcie_resume_dev(dev);
+			if (rc) {
+				dhd_bus_set_linkdown(bus->dhd, TRUE);
+			}
+		}
+		if (!rc) {
 			if (PCIECTO_ENAB(bus)) {
 				/* reinit CTO configuration
 				 * because cfg space got reset at D3 (PERST)

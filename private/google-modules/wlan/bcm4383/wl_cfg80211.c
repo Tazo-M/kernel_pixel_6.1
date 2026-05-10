@@ -1,7 +1,7 @@
 /*
  * Linux cfg80211 driver
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -460,7 +460,8 @@ static void wl_get_mlo_capabilities(struct net_device *dev);
 static s32 wl_mlo_sta_config(struct bcm_cfg80211 *cfg, struct net_device *dev, bool enable);
 #endif /* WL_MLO */
 #if defined(WL_MRSNO_OFFLD)
-static s32 wl_cfg80211_set_mrsno(struct bcm_cfg80211 *cfg, struct net_device *ndev, bool enable);
+extern s32 wl_cfg80211_set_mrsno(struct bcm_cfg80211 *cfg,
+		struct net_device *ndev, bool enable);
 #endif /* WL_MRSNO_OFFLD */
 
 #define WL_MAX_NUM_CSA_COUNTERS		255
@@ -740,6 +741,11 @@ static s32
 wl_notify_twt_event(struct bcm_cfg80211 *cfg,
 		bcm_struct_cfgdev *cfgdev, const wl_event_msg_t *e, void *data);
 #endif /* WL_TWT */
+#ifdef WLSCHED_PM
+static s32
+wl_notify_sched_pm_event(struct bcm_cfg80211 *cfg,
+	bcm_struct_cfgdev *cfgdev, const wl_event_msg_t *e, void *data);
+#endif /* WLSCHED_PM */
 
 static bool wl_is_pmkid_available(struct net_device *dev, const u8 *bssid);
 static s32 wl_notify_start_auth(struct bcm_cfg80211 *cfg,
@@ -4118,6 +4124,11 @@ exit:
 	return ret;
 }
 
+static bool bss_add_condition(struct bcm_cfg80211 *cfg, struct net_device *ndev)
+{
+	return !cfg->bss_pending_add_op;
+}
+
 /* Create a Generic Network Interface and initialize it depending up on
  * the interface type
  */
@@ -4131,12 +4142,11 @@ wl_cfg80211_create_iface(struct wiphy *wiphy,
 	struct net_device *primary_ndev = NULL;
 	s32 ret = BCME_OK;
 	s32 bsscfg_idx = 0;
-	long timeout;
-	long time_to_wait = MAX_WAIT_TIME;
-	unsigned long start_wait_time;
+	ktime_t time_to_wait = MAX_WAIT_TIME;
 	wl_if_event_info *event = NULL;
 	u8 addr[ETH_ALEN];
 	struct net_info *iter, *next;
+	long timeout = 0;
 
 	WL_DBG(("Enter\n"));
 	if (!name) {
@@ -4200,28 +4210,12 @@ wl_cfg80211_create_iface(struct wiphy *wiphy,
 	 */
 	WL_DBG(("Wait for the FW I/F Event\n"));
 
-	while (TRUE) {
-		start_wait_time = get_jiffies_64();
-		timeout = wait_event_interruptible_timeout(cfg->netif_change_event,
-			!cfg->bss_pending_add_op, msecs_to_jiffies(time_to_wait));
-		if (timeout == -ERESTARTSYS) {
-			time_to_wait -= jiffies_to_msecs(get_jiffies_64() - start_wait_time);
-			WL_DBG_MEM(("waitqueue was interrupted by a signal. remaining time %ld\n",
-				time_to_wait));
-			if (time_to_wait <= 0) {
-				WL_ERR(("Timed out. time_to_wait:%ld, timeout:%ld\n",
-					time_to_wait, timeout));
-				goto exit;
-			}
-
-		} else if (timeout <= 0 || cfg->bss_pending_add_op) {
-			WL_ERR(("ADD_IF event, didn't come. "
-				"Return. timeout:%ld bss_pending_add_op:%d\n",
+	timeout = wl_cfg80211_wait_interruptible(cfg, primary_ndev,
+			bss_add_condition, time_to_wait);
+	if (timeout <= 0 || cfg->bss_pending_add_op) {
+		WL_ERR(("ADD_IF event, didn't come. Return. timeout:%ld bss_pending_add_op:%d\n",
 				timeout, cfg->bss_pending_add_op));
-			goto exit;
-		} else {
-			break;
-		}
+		goto exit;
 	}
 
 	event = &cfg->if_event_info;
@@ -5165,12 +5159,14 @@ wl_set_fils_params(struct net_device *dev, struct cfg80211_connect_params *sme)
 	bcm_xtlvbuf_t tbuf;
 	s32 err = BCME_OK;
 	uint32 buf_size;
+	u32 iovar_buf_len = 0;
 
 	if ((sme->auth_type != NL80211_AUTHTYPE_FILS_SK) &&
 		(sme->auth_type != NL80211_AUTHTYPE_FILS_SK_PFS) &&
 		(sme->auth_type != NL80211_AUTHTYPE_FILS_PK)) {
 		return BCME_OK;
 	}
+
 	if (sme->fils_erp_rrk_len > WL_MAX_FILS_KEY_LEN) {
 		WL_ERR(("%s: FILS rRK exceed allowed size\n", __FUNCTION__));
 		err = BCME_BADARG;
@@ -5187,12 +5183,14 @@ wl_set_fils_params(struct net_device *dev, struct cfg80211_connect_params *sme)
 		err = BCME_BADARG;
 		goto exit;
 	}
+
 	iov_buf = MALLOCZ(cfg->osh, WLC_IOCTL_SMLEN);
 	if (!iov_buf) {
 		WL_ERR(("%s: iov_buf alloc failed! %d bytes\n", __FUNCTION__, WLC_IOCTL_SMLEN));
 		err = BCME_NOMEM;
 		goto exit;
 	}
+
 	iov_buf->version = WL_FILS_IOV_VERSION_1_1;
 	iov_buf->id = WL_FILS_CMD_ADD_CONNECT_PARAMS;
 	/* check if this should be len w/o headers */
@@ -5203,6 +5201,7 @@ wl_set_fils_params(struct net_device *dev, struct cfg80211_connect_params *sme)
 		WL_ERR(("%s: xtlv_context initialization failed\n", __FUNCTION__));
 		goto exit;
 	}
+
 	if (sme->fils_erp_username_len && sme->fils_erp_username != NULL) {
 		err = bcm_xtlv_put_data(&tbuf, WL_FILS_XTLV_ERP_USERNAME,
 			sme->fils_erp_username, sme->fils_erp_username_len);
@@ -5211,6 +5210,7 @@ wl_set_fils_params(struct net_device *dev, struct cfg80211_connect_params *sme)
 			goto exit;
 		}
 	}
+
 	if (sme->fils_erp_realm_len && sme->fils_erp_realm != NULL) {
 		err = bcm_xtlv_put_data(&tbuf, WL_FILS_XTLV_ERP_REALM,
 			sme->fils_erp_realm, sme->fils_erp_realm_len);
@@ -5219,6 +5219,7 @@ wl_set_fils_params(struct net_device *dev, struct cfg80211_connect_params *sme)
 			goto exit;
 		}
 	}
+
 	if (sme->fils_erp_rrk_len && sme->fils_erp_rrk != NULL) {
 		err = bcm_xtlv_put_data(&tbuf, WL_FILS_XTLV_ERP_RRK,
 			sme->fils_erp_rrk, sme->fils_erp_rrk_len);
@@ -5237,11 +5238,14 @@ wl_set_fils_params(struct net_device *dev, struct cfg80211_connect_params *sme)
 			goto exit;
 		}
 	}
+
 	iov_buf->len = bcm_xtlv_buf_len(&tbuf);
-	err = wldev_iovar_setbuf(dev, "fils", iov_buf, iov_buf->len + sizeof(bcm_iov_buf_t) -
-		sizeof(uint16), cfg->ioctl_buf, WLC_IOCTL_SMLEN, &cfg->ioctl_buf_sync);
+	iovar_buf_len = (u32)(iov_buf->len + sizeof(bcm_iov_buf_t));
+	err = wldev_iovar_setbuf(dev, "fils", iov_buf, iovar_buf_len,
+			cfg->ioctl_buf, WLC_IOCTL_MEDLEN, &cfg->ioctl_buf_sync);
 	if (unlikely(err)) {
-		 WL_ERR(("set fils params ioctl error (%d)\n", err));
+		 WL_ERR(("set fils params ioctl error (%d) iov_buf->len:%d iovar_buf_len:%d\n",
+		 err, iov_buf->len, iovar_buf_len));
 		 goto exit;
 	}
 
@@ -6109,6 +6113,8 @@ wl_get_mlo_cap(struct net_device *dev)
 	in_mlo_cap.version = WL_MLO_CAP_VER_1;
 	in_mlo_cap.length = in_len;
 
+	WL_INFORM(("[MLO] Getting MLO capabilities from FW\n"));
+
 	ret = bcm_pack_xtlv_entry(&rem, &rem_len, WL_MLO_CMD_CAP,
 			in_len, (uint8 *)&in_mlo_cap, BCM_XTLV_OPTION_ALIGN32);
 	if (ret != BCME_OK) {
@@ -6162,6 +6168,8 @@ wl_get_mlo_capabilities(struct net_device *dev)
 			if (eht_features & EHT_FEATURES_EHT_AP) {
 				WL_INFORM(("EHT softap supported\n"));
 				cfg->mlo.eht_softap = TRUE;
+			} else {
+				cfg->mlo.eht_softap = FALSE;
 			}
 		}
 	}
@@ -6791,6 +6799,23 @@ wl_mlo_sta_config(struct bcm_cfg80211 *cfg, struct net_device *dev, bool enable)
 		return BCME_OK;
 	}
 
+	if (cfg->mlo.wifi7_disable) {
+		WL_INFORM_MEM(("Disable wifi7 (wifi7_disable set)\n"));
+		enable = FALSE;
+	} else if (cfg->mlo.wifi7_links_enforce) {
+		if (cfg->mlo.wifi7_num_links == 0) {
+			WL_INFORM_MEM(("Disable wifi7 (links_enforce set, but num_links == 0)\n"));
+			enable = FALSE;
+		} else if (cfg->mlo.wifi7_num_links <= num_links) {
+			num_links = cfg->mlo.wifi7_num_links;
+			WL_INFORM_MEM(("wifi7_links_enforced: %d\n", num_links));
+		} else {
+			WL_ERR(("!! Can't support user enforced mlo links %d !!\n",
+				cfg->mlo.wifi7_num_links));
+			goto fail;
+		}
+	}
+
 	if (mlo_sta_disable == DHD_FORCE_ML_DISABLE) {
 		WL_INFORM_MEM(("!! mlo_sta_disable for ml config 0 enforced !!\n"));
 		enable = FALSE;
@@ -7108,6 +7133,9 @@ wl_do_preassoc_ops(struct bcm_cfg80211 *cfg,
 				 */
 				WL_DBG_MEM(("prev assoc failed. attempt non-ml config\n"));
 				mlo_enable = FALSE;
+#ifdef ML_AWARE_SUP_SUPPORT
+				cfg->mlo.retry_non_ml_conn = TRUE;
+#endif /* ML_AWARE_SUP_SUPPORT */
 			}
 #endif /* DISABLE_NON_ML_RETRY */
 		}
@@ -7133,6 +7161,8 @@ wl_config_assoc_security(struct bcm_cfg80211 *cfg, struct net_device *dev,
 {
 	s32 err = BCME_OK;
 	struct wl_security *sec;
+
+
 #if defined(WL_MRSNO_OFFLD) && defined(WL_MRSNO_OFFLD_CTRL)
 	bcm_tlv_t *rsn_sel;
 #endif /* WL_MRSNO_OFFLD && WL_MRSNO_OFFLD_CTRL */
@@ -7161,6 +7191,7 @@ wl_config_assoc_security(struct bcm_cfg80211 *cfg, struct net_device *dev,
 		wl_cfg80211_set_mrsno(cfg, dev, FALSE);
 	}
 #endif /* WL_MRSNO_OFFLD */
+
 
 	err = wl_set_wpa_version(dev, sme);
 	if (unlikely(err)) {
@@ -7212,7 +7243,7 @@ wl_config_assoc_security(struct bcm_cfg80211 *cfg, struct net_device *dev,
 	 * is configured.
 	 */
 	if (wl_is_feature_supported(cfg, CFG80211_FEAT_IDSAE)) {
-		if (((sec->fw_wpa_auth & WPA3_AUTH_SAE_PSK) ||
+		if ((((sec->fw_wpa_auth & WPA3_AUTH_SAE_PSK) && !assoc_info->p2p2_sae) ||
 				(sec->fw_wpa_auth & WPA3_AUTH_SAE_EXT_PSK)) ||
 				((assoc_info->seamless_psk == TRUE) &&
 				((assoc_info->multi_akm_auth & WPA3_AUTH_SAE_PSK) ||
@@ -8672,6 +8703,7 @@ wl_cfg80211_add_key(struct wiphy *wiphy, struct net_device *dev,
 	s32 bssidx = 0;
 	struct bcm_cfg80211 *cfg = wiphy_priv(wiphy);
 	s32 mode = wl_get_mode_by_netdev(cfg, dev);
+	struct wl_security *sec = NULL;
 	uint8 iov_buf[WLC_IOCTL_SMLEN] = {0};
 #ifdef WL_GCMP
 	uint32 algos = 0, mask = 0;
@@ -8679,7 +8711,6 @@ wl_cfg80211_add_key(struct wiphy *wiphy, struct net_device *dev,
 #if defined(WLAN_CIPHER_SUITE_PMK)
 	uint8 arr[sizeof(wsec_pmk_t) + 1] = {0};
 	wsec_pmk_t *pmk = (wsec_pmk_t *)arr;
-	struct wl_security *sec;
 #endif /* defined(WLAN_CIPHER_SUITE_PMK) */
 #ifdef BCMDONGLEHOST
 	dhd_pub_t *dhdp = (dhd_pub_t *)(cfg->pub);
@@ -8873,24 +8904,27 @@ exit:
 		return err;
 	}
 
-	err = wldev_iovar_getint_bsscfg(dev, "wsec", &wsec, bssidx);
-	if (unlikely(err)) {
-		WL_ERR(("get wsec error (%d)\n", err));
-		return err;
-	}
 
-	wsec |= val;
-	err = wldev_iovar_setint_bsscfg(dev, "wsec", wsec, bssidx);
-	if (unlikely(err)) {
-		WL_ERR(("set wsec error (%d)\n", err));
-		return err;
-	}
+	{
+		err = wldev_iovar_getint_bsscfg(dev, "wsec", &wsec, bssidx);
+		if (unlikely(err)) {
+			WL_ERR(("get wsec error (%d)\n", err));
+			return err;
+		}
+
+		wsec |= val;
+		err = wldev_iovar_setint_bsscfg(dev, "wsec", wsec, bssidx);
+		if (unlikely(err)) {
+			WL_ERR(("set wsec error (%d)\n", err));
+			return err;
+		}
 
 #ifdef WL_GCMP
 	if (wl_cfg80211_set_wsec_info_algos(dev, algos, mask)) {
 		WL_ERR(("set wsec_info error (%d)\n", err));
 	}
 #endif /* WL_GCMP */
+	}
 	return err;
 }
 
@@ -14091,6 +14125,14 @@ void wl_cfg80211_disassoc(struct net_device *ndev, uint32 reason)
 	}
 #endif /* WL_CFGVENDOR_CUST_ADVLOG */
 
+#ifdef BCMDONGLEHOST
+#if defined(KEEP_ALIVE) && defined(OEM_ANDROID)
+	if (IS_STA_IFACE(ndev_to_wdev(ndev))) {
+		err = wl_cfgvif_apply_default_keep_alive(ndev, cfg);
+	}
+#endif /* KEEP_ALIVE && OEM_ANDROID */
+#endif /* BCMDONGLEHOST */
+
 	memset_s(&scbval, sizeof(scb_val_t), 0x0, sizeof(scb_val_t));
 	scbval.val = htod32(reason);
 	err = wldev_ioctl_set(ndev, WLC_DISASSOC, &scbval, sizeof(scb_val_t));
@@ -17923,6 +17965,9 @@ static void wl_init_event_handler(struct bcm_cfg80211 *cfg)
 #ifdef WL_MLO
 	cfg->evt_handler[WLC_E_MLO_LINK_INFO] = wl_cfg80211_ml_link_info_handler;
 #endif /* WL_MLO */
+#ifdef WLSCHED_PM
+	cfg->evt_handler[WLC_E_SCHED_PM] = wl_notify_sched_pm_event;
+#endif /* WLSCHED_PM */
 }
 
 #if defined(STATIC_WL_PRIV_STRUCT)
@@ -18981,6 +19026,7 @@ s32 wl_cfg80211_attach(struct net_device *ndev, void *context)
 	}
 #endif /* defined(DHD_DSCP_POLICY) */
 
+
 	return err;
 
 cfg80211_attach_out:
@@ -19000,6 +19046,7 @@ void wl_cfg80211_detach(struct bcm_cfg80211 *cfg)
 	if (!cfg) {
 		return;
 	}
+
 
 /* clean up pm_enable work item. Remove this once deinit is properly
  * clean up and wl_cfg8021_down is called while removing the module
@@ -20718,16 +20765,14 @@ static s32 __wl_cfg80211_up(struct bcm_cfg80211 *cfg)
 	cfg->iface_data.policy = WL_IF_POLICY_FCFS;
 #endif /*  CUSTOM_IF_MGMT_POLICY */
 #endif /* WL_IFACE_MGMT */
-#ifdef WL_NAN
-#ifdef WL_NANP2P
+#if defined(WL_NAN) && defined(WL_NANP2P)
 	if (FW_SUPPORTED(dhd, nanp2p)) {
-		/* Enable NANP2P concurrent support */
-		cfg->conc_disc = WL_NANP2P_CONC_SUPPORT;
+		/* Enable NANP2P concurrent support if firmware supports */
 		WL_INFORM_MEM(("nan + p2p conc discovery is supported\n"));
+		cfg->conc_disc = WL_NANP2P_CONC_SUPPORT;
 		cfg->nan_p2p_supported = true;
 	}
-#endif /* WL_NANP2P */
-#endif /* WL_NAN  */
+#endif /* WL_NAN && WL_NANP2P */
 
 #ifdef WL_MLO
 	wl_get_mlo_capabilities(ndev);
@@ -20819,6 +20864,7 @@ static s32 __wl_cfg80211_down(struct bcm_cfg80211 *cfg)
 		WL_DBG(("cfg80211 interface is already down\n"));
 		return err;	/* it is even not ready */
 	}
+
 
 #ifdef SHOW_LOGTRACE
 	/* Stop the event logging */
@@ -20916,6 +20962,9 @@ static s32 __wl_cfg80211_down(struct bcm_cfg80211 *cfg)
 	}
 	/* Clear used mac addr mask */
 	cfg->vif_macaddr_mask = 0;
+
+	/* Clear the wifi7 disable control param */
+	cfg->mlo.wifi7_disable = 0;
 
 	/* Clear the latency mode value */
 	cfg->latency_mode = LATENCY_CRT_DATA_MODE_OFF;
@@ -21178,6 +21227,18 @@ s32 wl_cfg80211_up(struct net_device *net)
 	if (err == BCME_OK) {
 		wl_set_drv_status(cfg, READY, net);
 	}
+
+	cfg->mlo.retry_non_ml_conn = FALSE;
+
+#ifdef ML_AWARE_SUP_SUPPORT
+	/* For supplicant based SAE case, if supplicant is ML aware, disable FW ML IE assist */
+	if (wl_is_feature_supported(cfg, CFG80211_FEAT_CLIENT_SAE)) {
+		int enable = 0; /* Disable fw_assist_mlie */
+		if (wldev_iovar_setint(net, "fw_assist_ml_ies", enable)) {
+			WL_ERR(("Failed Set fw_assist_mlie\n"));
+		}
+	}
+#endif /* ML_AWARE_SUP_SUPPORT */
 
 exit:
 	mutex_unlock(&cfg->usr_sync);
@@ -26404,6 +26465,54 @@ fail:
 }
 #endif /* WL_TWT */
 
+#ifdef  WLSCHED_PM
+#define BRCM_SCHED_PM_VENDOR_EVENT_BUF_LEN	500
+static s32
+wl_notify_sched_pm_event(struct bcm_cfg80211 *cfg,
+	bcm_struct_cfgdev *cfgdev, const wl_event_msg_t *e, void *data)
+{
+	struct sk_buff *skb = NULL;
+	gfp_t kflags;
+	struct wiphy *wiphy = bcmcfg_to_wiphy(cfg);
+	int err = BCME_OK;
+	struct net_device *ndev = cfgdev_to_wlc_ndev(cfgdev, cfg);
+	const wl_sched_pm_event_t *sched_pm_event = (wl_sched_pm_event_t *)data;
+
+	kflags = in_atomic() ? GFP_ATOMIC : GFP_KERNEL;
+	skb = CFG80211_VENDOR_EVENT_ALLOC(wiphy, ndev_to_wdev(ndev),
+		BRCM_SCHED_PM_VENDOR_EVENT_BUF_LEN, SYNA_VENDOR_EVENT_SCHED_PM, kflags);
+	if (!skb) {
+		WL_ERR(("skb alloc failed"));
+		err = BCME_NOMEM;
+		goto fail;
+	}
+
+	if (sched_pm_event->event_type == WL_SCHED_PM_EVENT_TEARDOWN) {
+		err = wl_update_sched_pm_teardown_evt_info(skb, (void*)sched_pm_event->event_info);
+	} else {
+		WL_ERR(("Invalid sched_pm sub event type %d", sched_pm_event->event_type));
+		err = BCME_UNSUPPORTED;
+	}
+
+	if (err) {
+		goto fail;
+	}
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0))
+	cfg80211_vendor_event(skb, kflags);
+#endif /* LINUX_VERSION_CODE >= KERNEL_VERSION(3, 14, 0) */
+	return BCME_OK;
+
+fail:
+	/* Free skb for failure cases */
+	if (skb) {
+		kfree_skb(skb);
+	}
+
+	return err;
+}
+#endif /* WLSCHED_PM */
+
 #define CHECK_AND_INCR_LEN(ret, len, maxlen) \
 	{ \
 		if ((ret < 0) || ((ret + len) > maxlen)) \
@@ -26531,10 +26640,12 @@ wl_notify_start_auth(struct bcm_cfg80211 *cfg,
 	struct cfg80211_external_auth_params ext_auth_param;
 	struct net_device *ndev = cfgdev_to_wlc_ndev(cfgdev, cfg);
 	u32 datalen = be32_to_cpu(e->datalen);
+	u32 status = be32_to_cpu(e->status);
 	wl_auth_start_evt_t *evt_data = (wl_auth_start_evt_t *)data;
 	wl_assoc_mgr_cmd_t cmd;
 	struct wireless_dev *wdev = ndev->ieee80211_ptr;
 	int err = BCME_OK;
+	bool non_ml_conn = FALSE;
 
 	WL_DBG(("Enter \n"));
 
@@ -26544,8 +26655,9 @@ wl_notify_start_auth(struct bcm_cfg80211 *cfg,
 		goto fail;
 	}
 
-	WL_INFORM(("evt_data->addr: " MACDBG " e->addr: " MACDBG "\n",
-			MAC2STRDBG(evt_data->bssid.octet), MAC2STRDBG(e->addr.octet)));
+	BCM_REFERENCE(non_ml_conn);
+	WL_INFORM(("evt_data->addr: " MACDBG " e->addr: " MACDBG " e->status: %d\n",
+		MAC2STRDBG(evt_data->bssid.octet), MAC2STRDBG(e->addr.octet), status));
 	wl_update_bss_info(cfg, ndev, false, evt_data->bssid.octet);
 
 	ext_auth_param.ssid.ssid_len = MIN(evt_data->ssid.SSID_len, DOT11_MAX_SSID_LEN);
@@ -26562,15 +26674,26 @@ wl_notify_start_auth(struct bcm_cfg80211 *cfg,
 	 * the event since MLD is unknown to host yet.
 	 */
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)) || defined(WL_EXT_AUTH_BKPORT)
-	if (cfg->mlo.supported) {
+	if (cfg->mlo.retry_non_ml_conn || (status == WLC_E_STATUS_NON_MLO_AUTH)) {
+		non_ml_conn = TRUE;
+		/* reset ml connection retry state so that rety can happen in ML also. */
+		cfg->mlo.retry_non_ml_conn = FALSE;
+	}
+
+	if (cfg->mlo.supported && !non_ml_conn) {
 		(void)memcpy_s(&ext_auth_param.mld_addr, ETHER_ADDR_LEN, e->addr.octet,
 			ETHER_ADDR_LEN);
 		(void)memcpy_s(&ext_auth_param.bssid,
 			ETHER_ADDR_LEN, evt_data->bssid.octet, ETHER_ADDR_LEN);
+		WL_INFORM_MEM(("[MLO] mld_addr: " MACDBG "bssid: " MACDBG "\n",
+			MAC2STRDBG(&ext_auth_param.mld_addr),
+			MAC2STRDBG(&ext_auth_param.bssid)));
 	} else {
 		/* for 4383 with kernel version >= 6.3 */
 		(void)memcpy_s(&ext_auth_param.bssid, ETHER_ADDR_LEN, e->addr.octet,
 			ETHER_ADDR_LEN);
+		WL_INFORM_MEM(("[NON-MLO] bssid: " MACDBG "\n",
+			MAC2STRDBG(&ext_auth_param.bssid)));
 	}
 #else
 	/* In non-ml aware kernels, use MLD address for auth ind for SAE PMK calc. */
@@ -27564,7 +27687,7 @@ wl_cfg80211_sroam_config(struct bcm_cfg80211 *cfg, struct net_device *dev, bool 
 	}
 
 	sroam = (wlc_sroam_info_t *)psroam->data;
-	sroam->sroam_on = set;
+	sroam->screen_off = set;
 	WL_INFORM((" Silent roam monitor mode %s\n", set ? "On" : "Off"));
 
 	ret = wldev_iovar_no_wl(dev, "sroam", (char *)psroam, sroamlen, NULL, 0, TRUE);
@@ -27848,7 +27971,7 @@ wl_cfg80211_get_rsdb_mode(struct bcm_cfg80211 *cfg)
 }
 
 #if defined(WL_MRSNO_OFFLD)
-static s32
+extern s32
 wl_cfg80211_set_mrsno(struct bcm_cfg80211 *cfg, struct net_device *ndev, bool enable)
 {
 	bcm_iov_buf_t *iov_buf = NULL;
@@ -27897,6 +28020,7 @@ wl_cfg80211_init_chip_features(struct bcm_cfg80211 *cfg, u16 chip_id)
 	case BCM4389_CHIP_ID:
 		setbit(cfg->feature_mask, CFG80211_FEAT_CLIENT_SAE);
 		setbit(cfg->feature_mask, CFG80211_FEAT_DUAL_STA);
+		setbit(cfg->feature_mask, CFG80211_FEAT_LGCY_APF);
 		WL_INFORM_MEM(("Enabling extsae\n"));
 		break;
 
@@ -27904,6 +28028,7 @@ wl_cfg80211_init_chip_features(struct bcm_cfg80211 *cfg, u16 chip_id)
 		setbit(cfg->feature_mask, CFG80211_FEAT_CLIENT_SAE);
 		setbit(cfg->feature_mask, CFG80211_FEAT_IDSUP);
 		setbit(cfg->feature_mask, CFG80211_FEAT_DUAL_STA);
+		setbit(cfg->feature_mask, CFG80211_FEAT_LGCY_APF);
 		WL_INFORM_MEM(("4398: Enabling extsae, idsup\n"));
 		break;
 	case BCM4384_CHIP_ID:
@@ -27945,4 +28070,51 @@ wl_is_feature_supported(struct bcm_cfg80211 *cfg, u16 feature_bit)
 		feature_bit)));
 
 	return isset(cfg->feature_mask, feature_bit);
+}
+
+/**
+ * wl_cfg80211_wait_interruptible - Waits (interruptibly) for a condition/event or timeout.
+ *
+ * This wrapper waits for a user-specified condition to be met or until the specified
+ * timeout (in milliseconds) elapses. It handles signal interruptions and updates the
+ * remaining wait time accordingly. Returns the actual timeout value from the wait,
+ * allowing the caller to distinguish between timeout, signal interruption, and event received.
+ *
+ * Returns:
+ *   >0 : Number of jiffies left if condition met before timeout
+ *    0 : Timeout occurred (condition not met)
+ *   <0 : Error or interrupted by signal
+ */
+long
+wl_cfg80211_wait_interruptible(struct bcm_cfg80211 *cfg, struct net_device *ndev,
+		bool (*validate_wake_condition_fn)(struct bcm_cfg80211 *cfg,
+		struct net_device *ndev), u32 wait_dur_ms)
+{
+	long timeout;
+	u32 dwell_time = wait_dur_ms;
+
+	while (TRUE) {
+		s64 start_wait_time = get_jiffies_64();
+		timeout = wait_event_interruptible_timeout(cfg->netif_change_event,
+				validate_wake_condition_fn(cfg, ndev),
+				msecs_to_jiffies(dwell_time));
+		if (timeout == -ERESTARTSYS) {
+			dwell_time -= jiffies_to_msecs(get_jiffies_64() - start_wait_time);
+			WL_DBG_MEM(("waitqueue was interrupted by a signal,"
+					"remaining dwell time %u\n", dwell_time));
+			if (dwell_time <= 0) {
+				WL_ERR(("Timed out. dwell_time:%u, timeout:%ld\n",
+						dwell_time, timeout));
+				return timeout;
+			}
+		} else if (timeout < 0) {
+			WL_ERR(("ACTION_FRAME_OFFCHAN_COMPLETE Event, didn't come. timeout:%ld\n",
+					timeout));
+			return timeout;
+		} else {
+			/* wait event interrupt, break and process */
+			CFGP2P_DBG(("event interrupt recevd, break and process\n"));
+			return timeout;
+		}
+	}
 }

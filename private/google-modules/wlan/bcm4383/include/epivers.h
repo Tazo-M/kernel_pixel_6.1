@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -31,27 +31,27 @@
 
 #define EPI_MINOR_VERSION	10u
 
-#define EPI_RC_NUMBER		579u
+#define EPI_RC_NUMBER		622u
 
-#define EPI_INCREMENTAL_NUMBER	0u
+#define EPI_INCREMENTAL_NUMBER	6u
 
-#define EPI_VERSION		(103, 10, 579, 0)
+#define EPI_VERSION		(103, 10, 622, 6)
 
-#define EPI_VERSION_NUM		0x670a2430u
+#define EPI_VERSION_NUM		0x670a26e0u
 
-#define EPI_UNIQUE_NUM		0x670a24300u
+#define EPI_UNIQUE_NUM		0x670a26e06u
 
-#define EPI_VERSION_DEV		(103.10.579)
+#define EPI_VERSION_DEV		(103.10.622)
 
 /* Driver Version String, ASCII, 32 chars max */
 #if defined(WLTEST)
-#define EPI_VERSION_STR		"103.10.579 (g0ff4178 WLTEST)"
+#define EPI_VERSION_STR		"103.10.622.6 (g0bfa542 WLTEST)"
 #elif (defined(BCMDBG_ASSERT) && \
 	!defined(BCMDBG_ASSERT_DISABLED) && \
 	!defined(ASSERT_FP_DISABLE))
-#define EPI_VERSION_STR		"103.10.579 (g0ff4178 ASSRT)"
+#define EPI_VERSION_STR		"103.10.622.6 (g0bfa542 ASSRT)"
 #else
-#define EPI_VERSION_STR		"103.10.579 (g0ff4178)"
+#define EPI_VERSION_STR		"103.10.622.6 (g0bfa542)"
 #endif /* BCMINTERNAL */
 
 #endif /* _epivers_h_ */

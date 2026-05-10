@@ -4,7 +4,7 @@
  *
  * Definitions subject to change without notice.
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -3317,6 +3317,8 @@ enum wlc_capext_feature_bitpos {
 	WLC_CAPEXT_FEATURE_BITPOS_MRSNO			= 139,
 	WLC_CAPEXT_FEATURE_BITPOS_AOP_SCAN		= 140,
 	WLC_CAPEXT_FEATURE_BITPOS_MRSNO_AP              = 141,
+	WLC_CAPEXT_FEATURE_BITPOS_CSI_DMA		= 142,
+	WLC_CAPEXT_FEATURE_BITPOS_LPCAP			= 143,
 
 	WLC_CAPEXT_FEATURE_BITPOS_MAX
 };

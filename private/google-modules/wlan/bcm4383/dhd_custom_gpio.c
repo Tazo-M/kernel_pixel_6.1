@@ -1,7 +1,7 @@
 /*
  * Customer code to add GPIO control during WLAN start/stop
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -430,5 +430,10 @@ void get_customized_country_code(void *adapter, char *country_iso_code, wl_count
 	*/
 #endif /* OEM_ANDROID */
 
+}
+#else
+void get_customized_country_code(void *adapter, char *country_iso_code, wl_country_t *cspec)
+{
+	return;
 }
 #endif /* !CUSTOMER_HW4 */

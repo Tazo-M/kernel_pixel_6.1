@@ -1,7 +1,7 @@
 /*
  * Linux cfg80211 driver scan related code
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -2496,7 +2496,7 @@ wl_cfgscan_handle_scanbusy(struct bcm_cfg80211 *cfg, struct net_device *ndev, s3
 	}
 
 	if (err == BCME_BUSY || err == BCME_NOTREADY) {
-		WL_ERR(("Scan err = (%d), busy?%d", err, -EBUSY));
+		WL_ERR(("Scan err = (%d), busy?%d\n", err, -EBUSY));
 		scanbusy_err = -EBUSY;
 	} else if ((err == BCME_EPERM) && cfg->scan_suppressed) {
 		WL_ERR(("Scan not permitted due to scan suppress\n"));
@@ -2960,6 +2960,7 @@ wl_cfg80211_scan(struct wiphy *wiphy, struct net_device *ndev,
 	}
 #endif /* WL_NAN */
 
+
 	err = __wl_cfg80211_scan(wiphy, ndev, request, NULL);
 	if (unlikely(err)) {
 		WL_ERR(("scan error (%d)\n", err));
@@ -3020,13 +3021,19 @@ static void _wl_cfgscan_cancel_scan(struct bcm_cfg80211 *cfg)
 {
 	struct wireless_dev *wdev = NULL;
 	struct net_device *ndev = NULL;
+	int ret = 0;
 
 	ndev = wl_cfg80211_get_remain_on_channel_ndev(cfg);
 	if (wl_get_drv_status(cfg, REMAINING_ON_CHANNEL, ndev)) {
 		/* Cancel P2P listen */
 		if (cfg->p2p_supported && cfg->p2p) {
-			wl_cfgp2p_set_p2p_mode(cfg, WL_P2P_DISC_ST_SCAN, 0, 0,
+			ret = wl_cfgp2p_set_p2p_mode(cfg, WL_P2P_DISC_ST_SCAN, 0, 0,
 					wl_to_p2p_bss_bssidx(cfg, P2PAPI_BSSCFG_DEVICE));
+			if (unlikely(ret < 0)) {
+				WL_ERR(("unable to set WL_P2P_DISC_ST_SCAN, ret %d\n", ret));
+			} else {
+				WL_INFORM_MEM(("P2P listen got aborted!!\n"));
+			}
 		}
 	}
 
@@ -4273,7 +4280,6 @@ wl_cfgscan_sched_scan_stop_work(struct work_struct *work)
 }
 #endif /* WL_SCHED_SCAN */
 
-#ifdef WES_SUPPORT
 #ifdef CUSTOMER_SCAN_TIMEOUT_SETTING
 s32 wl_cfg80211_custom_scan_time(struct net_device *dev,
 		enum wl_custom_scan_time_type type, int time)
@@ -4311,7 +4317,6 @@ s32 wl_cfg80211_custom_scan_time(struct net_device *dev,
 	return TRUE;
 }
 #endif /* CUSTOMER_SCAN_TIMEOUT_SETTING */
-#endif /* WES_SUPPORT */
 
 #ifdef CUSTOMER_HW4_DEBUG
 uint prev_dhd_console_ms = 0;
@@ -7324,7 +7329,7 @@ wl_cfgscan_get_bw_chspec(chanspec_t *chspec, u32 bw)
 		return BCME_ERROR;
 	}
 
-	WL_DBG(("cur_chspec:%x new_chspec:0x%x BW:%d chan:%d\n",
+	WL_DBG(("cur_chspec:%x new_chspec:0x%x BW:%x chan:%d\n",
 			cur_chspec, *chspec, bw,
 			wf_chspec_primary20_chan(*chspec)));
 	return BCME_OK;

@@ -53,14 +53,6 @@ enum max77779_fg_command_bits {
 /* No longer used in 79, used for taskperiod re-scaling in 59 */
 #define MAX77779_LSB 1
 
-#define MAX77779_FG_EVENT_FULLCAPNOM_LOW     BIT(0)
-#define MAX77779_FG_EVENT_FULLCAPNOM_HIGH    BIT(1)
-#define MAX77779_FG_EVENT_REPSOC_EDET        BIT(2)
-#define MAX77779_FG_EVENT_REPSOC_FDET        BIT(3)
-#define MAX77779_FG_EVENT_REPSOC             BIT(4)
-#define MAX77779_FG_EVENT_VFOCV              BIT(5)
-#define MAX77779_FG_EVENT_STUCK              BIT(6)
-
 #define MAX77779_FG_AAFV_DEFAULT_FULLSOCTHR  95
 #define MAX77779_FG_AAFV_DEFAULT_FUS         0x0
 #define MAX77779_FG_AAFV_RESTORE_FUS         0x3
@@ -102,16 +94,6 @@ static inline int reg_to_cycles(u32 val)
 {
 	/* LSB: 25% of one cycle */
 	return DIV_ROUND_CLOSEST(val * 25, 100);
-}
-
-static inline int reg_to_vempty(u16 val)
-{
-	return ((val >> 7) & 0x1FF) * 10;
-}
-
-static inline int reg_to_vrecovery(u16 val)
-{
-	return (val & 0x7F) * 40;
 }
 
 static inline int reg_to_capacity_uah(u16 val, struct max77779_fg_chip *chip)
@@ -1767,6 +1749,31 @@ done:
 	return ret;
 }
 
+/* chip->model_lock is acquired by caller */
+static int max77779_fg_aacv_update(struct max77779_fg_chip *chip)
+{
+	struct logbuffer *mon = chip->ce_log;
+	int ret;
+
+	ret = max77779_fg_usr_lock_section(&chip->regmap, MAX77779_FG_ALL_SECTION, false);
+	if (ret) {
+		dev_err(chip->dev, "failed to unlock ret=%d\n", ret);
+		return ret;
+	}
+
+	ret = maxfg_aacv_apply(mon, chip->dev, &chip->regmap, chip->aacv, chip->aacv_vempty);
+	if (ret < 0) {
+		dev_err(chip->dev, "failed to update cutoff voltage (%d)\n", ret);
+		return ret;
+	}
+
+	ret = max77779_fg_usr_lock_section(&chip->regmap, MAX77779_FG_ALL_SECTION, true);
+	if (ret)
+		dev_err(chip->dev, "failed to lock ret=%d\n", ret);
+
+	return ret;
+}
+
 static int max77779_gbms_fg_get_property(struct power_supply *psy,
 					 enum gbms_property psp,
 					 union gbms_propval *val)
@@ -1823,6 +1830,9 @@ static int max77779_gbms_fg_get_property(struct power_supply *psy,
 		break;
 	case GBMS_PROP_AAFV_OFFSET:
 		val->prop.intval = chip->aafv;
+		break;
+	case GBMS_PROP_AACV_OFFSET:
+		val->prop.intval = chip->aacv;
 		break;
 	case GBMS_PROP_NEED_CHARGE_TO_FULL:
 		val->prop.intval = maxfg_need_force_fullcharge(chip->ce_log, chip->dev,
@@ -1909,6 +1919,12 @@ static int max77779_gbms_fg_set_property(struct power_supply *psy,
 		rc = max77779_fg_aafv_update(chip);
 		mutex_unlock(&chip->model_lock);
 		break;
+	case GBMS_PROP_AACV_OFFSET:
+		mutex_lock(&chip->model_lock);
+		chip->aacv = val->prop.intval;
+		rc = max77779_fg_aacv_update(chip);
+		mutex_unlock(&chip->model_lock);
+		break;
 	case GBMS_PROP_NEED_CHARGE_TO_FULL:
 		rc = maxfg_update_bypass_charge_limit(chip->ce_log, chip->dev, &chip->regmap,
 						      &chip->bypass_chargelimit, val->prop.intval);
@@ -1940,6 +1956,7 @@ static int max77779_gbms_fg_property_is_writeable(struct power_supply *psy,
 	case GBMS_PROP_AAFV_OFFSET:
 	case GBMS_PROP_NEED_CHARGE_TO_FULL:
 	case GBMS_PROP_FG_EVENT_LOGGING:
+	case GBMS_PROP_AACV_OFFSET:
 		return 1;
 	default:
 		break;
@@ -2029,11 +2046,11 @@ static int max77779_fg_monitor_log_abnormal(struct max77779_fg_chip *chip)
 	 * stop condition: next FullCapNom updated
 	 * start condition: FullCapNom < DesignCap x 60%
 	 */
-	if (curr_event & MAX77779_FG_EVENT_FULLCAPNOM_LOW) {
+	if (curr_event & MAXFG_EVENT_FULLCAPNOM_LOW) {
 		if (fullcapnom != chip->last_fullcapnom)
-			curr_event &= ~MAX77779_FG_EVENT_FULLCAPNOM_LOW;
+			curr_event &= ~MAXFG_EVENT_FULLCAPNOM_LOW;
 	} else if (fullcapnom < (designcap * 60 / 100)) {
-		curr_event |= MAX77779_FG_EVENT_FULLCAPNOM_LOW;
+		curr_event |= MAXFG_EVENT_FULLCAPNOM_LOW;
 		chip->last_fullcapnom = fullcapnom;
 	}
 
@@ -2042,11 +2059,11 @@ static int max77779_fg_monitor_log_abnormal(struct max77779_fg_chip *chip)
 	 * stop condition: next FullCapNom updated
 	 * start condition: FullCapNom > DesignCap x 115%
 	 */
-	if (curr_event & MAX77779_FG_EVENT_FULLCAPNOM_HIGH) {
+	if (curr_event & MAXFG_EVENT_FULLCAPNOM_HIGH) {
 		if (fullcapnom != chip->last_fullcapnom)
-			curr_event &= ~MAX77779_FG_EVENT_FULLCAPNOM_HIGH;
+			curr_event &= ~MAXFG_EVENT_FULLCAPNOM_HIGH;
 	} else if (fullcapnom > (designcap * 115 / 100)) {
-		curr_event |= MAX77779_FG_EVENT_FULLCAPNOM_HIGH;
+		curr_event |= MAXFG_EVENT_FULLCAPNOM_HIGH;
 		chip->last_fullcapnom = fullcapnom;
 	}
 
@@ -2055,11 +2072,11 @@ static int max77779_fg_monitor_log_abnormal(struct max77779_fg_chip *chip)
 	 * stop condition: RepSoC > 20%
 	 * start condition: RepSoC > 10% && Empty detection bit is set
 	 */
-	if (curr_event & MAX77779_FG_EVENT_REPSOC_EDET) {
+	if (curr_event & MAXFG_EVENT_REPSOC_EDET) {
 		if (repsoc > 20)
-			curr_event &= ~MAX77779_FG_EVENT_REPSOC_EDET;
+			curr_event &= ~MAXFG_EVENT_REPSOC_EDET;
 	} else if (repsoc > 10 && edet) {
-		curr_event |= MAX77779_FG_EVENT_REPSOC_EDET;
+		curr_event |= MAXFG_EVENT_REPSOC_EDET;
 	}
 
 	/*
@@ -2067,11 +2084,11 @@ static int max77779_fg_monitor_log_abnormal(struct max77779_fg_chip *chip)
 	 * stop condition: RepSoc < 80%
 	 * start condition: RepSoC < 90% && Full detection bit is set
 	 */
-	if (curr_event & MAX77779_FG_EVENT_REPSOC_FDET) {
+	if (curr_event & MAXFG_EVENT_REPSOC_FDET) {
 		if (repsoc < 80)
-			curr_event &= ~MAX77779_FG_EVENT_REPSOC_FDET;
+			curr_event &= ~MAXFG_EVENT_REPSOC_FDET;
 	} else if (repsoc < 90 && fdet) {
-		curr_event |= MAX77779_FG_EVENT_REPSOC_FDET;
+		curr_event |= MAXFG_EVENT_REPSOC_FDET;
 	}
 
 	/*
@@ -2079,11 +2096,11 @@ static int max77779_fg_monitor_log_abnormal(struct max77779_fg_chip *chip)
 	 * stop condition: abs(MixSoC - RepSoC) < 20%
 	 * start condition: abs(MixSoC - RepSoC) > 25%
 	 */
-	if (curr_event & MAX77779_FG_EVENT_REPSOC) {
+	if (curr_event & MAXFG_EVENT_REPSOC) {
 		if (abs(mixsoc - repsoc) < 20)
-			curr_event &= ~MAX77779_FG_EVENT_REPSOC;
+			curr_event &= ~MAXFG_EVENT_REPSOC;
 	} else if (abs(mixsoc - repsoc) > 25) {
-		curr_event |= MAX77779_FG_EVENT_REPSOC;
+		curr_event |= MAXFG_EVENT_REPSOC;
 	}
 
 	/*
@@ -2092,14 +2109,14 @@ static int max77779_fg_monitor_log_abnormal(struct max77779_fg_chip *chip)
 	 * start condition: (VFOCV < (AvgVCell - 1V) || VFOCV > (AvgVCell + 1V))
 	 *		    && abs(Current) < 5A
 	 */
-	if (curr_event & MAX77779_FG_EVENT_VFOCV) {
+	if (curr_event & MAXFG_EVENT_VFOCV) {
 		if (reg_to_micro_volt(vfocv) < (reg_to_micro_volt(avgvcell) - 200000) ||
 		    reg_to_micro_volt(vfocv) > (reg_to_micro_volt(avgvcell) + 200000))
-			curr_event &= ~MAX77779_FG_EVENT_VFOCV;
+			curr_event &= ~MAXFG_EVENT_VFOCV;
 	} else if ((reg_to_micro_volt(vfocv) < (reg_to_micro_volt(avgvcell) - 1000000) ||
 		    reg_to_micro_volt(vfocv) > (reg_to_micro_volt(avgvcell) + 1000000)) &&
 		    abs(reg_to_micro_amp(ibat, chip->RSense)) < 5000000) {
-		curr_event |= MAX77779_FG_EVENT_VFOCV;
+		curr_event |= MAXFG_EVENT_VFOCV;
 	}
 
 	/* do nothing if no state change */
@@ -2270,7 +2287,7 @@ static int max77779_fg_log_stuck_event(struct max77779_fg_chip *chip)
 
 	gbms_logbuffer_devlog(chip->monitor_log, chip->dev, LOGLEVEL_INFO, 0, LOGLEVEL_INFO,
 			      "%#04X %d 1%s",
-			      MONITOR_TAG_AB, GET_BIT_POSITION(MAX77779_FG_EVENT_STUCK), buf);
+			      MONITOR_TAG_AB, GET_BIT_POSITION(MAXFG_EVENT_STUCK), buf);
 	chip->fg_stuck_count++;
 
 	return 0;
@@ -2283,6 +2300,15 @@ static void max77779_fg_stuck_monitor_work(struct work_struct *work)
 	int monitor_period = MAX77779_FG_STUCK_PULL_MS;
 	u16 data;
 	int ret;
+
+	/* Bypass monitor if model hasn't been loaded */
+	mutex_lock(&chip->model_lock);
+	if (!chip->model_ok) {
+		mutex_unlock(&chip->model_lock);
+		dev_info(chip->dev, "model not ok, bypassing stuck monitor\n");
+		goto done;
+	}
+	mutex_unlock(&chip->model_lock);
 
 	/* check timer changed */
 	ret = REGMAP_READ(&chip->regmap, MAX77779_FG_Timer, &data);
@@ -3639,6 +3665,9 @@ static int max77779_fg_init_chip(struct max77779_fg_chip *chip)
 			      &chip->aafv_config_limits);
 	if (ret < 0)
 		dev_warn(chip->dev, "Cannot load aafv config(%d)\n", ret);
+
+	/* loading vempty from model_data */
+	chip->aacv_vempty = max77779_get_v_empty(chip->model_data);
 
 	ret = REGMAP_READ(&chip->regmap, MAX77779_FG_FG_INT_STS, &data);
 	if (!ret && data & MAX77779_FG_FG_INT_STS_Br_MASK) {

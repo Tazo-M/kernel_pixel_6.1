@@ -1,7 +1,7 @@
 /*
  * DHD Linux platform header file
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -28,7 +28,7 @@
 
 #include <linuxver.h>
 
-#if !defined(CONFIG_WIFI_CONTROL_FUNC) && !defined(CUSTOMER_HW4)
+#if !defined(CONFIG_WIFI_CONTROL_FUNC)
 #define WLAN_PLAT_NODFS_FLAG	0x01
 #define WLAN_PLAT_AP_FLAG	0x02
 struct wifi_platform_data {
@@ -49,7 +49,7 @@ struct wifi_platform_data {
 	void *(*get_country_code)(char *ccode);
 #endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 10, 58)) */
 };
-#endif /* CONFIG_WIFI_CONTROL_FUNC  || CUSTOMER_HW4 */
+#endif /* CONFIG_WIFI_CONTROL_FUNC */
 
 #include <linux/pci.h>
 
@@ -103,6 +103,7 @@ extern uint32 dhd_plat_get_rc_device_id(void);
 
 extern int dhd_plat_check_pcie_state(void);
 extern void dhd_plat_check_msi(void);
+extern void dhd_plat_pcie_dump_debug(void);
 
 extern uint16 dhd_plat_align_rxbuf_size(uint16 rxbufpost_sz);
 extern void dhd_plat_pcie_skip_config_set(bool val);
@@ -113,7 +114,6 @@ int dhd_plat_get_wlan_host_wake_up_gpio(void);
 void dhd_plat_register_coredump(void);
 void dhd_plat_unregister_coredump(void);
 #endif /* DHD_COREDUMP */
-extern void dhd_plat_pcie_dump_debug(void);
 
 #ifdef GOOGLE_DAL_CORE
 #include "google_plat.h"

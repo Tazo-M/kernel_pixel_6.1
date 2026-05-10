@@ -3,7 +3,7 @@
  * Provides type definitions and function prototypes used to link the
  * DHD OS, bus, and protocol modules.
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -5803,6 +5803,12 @@ int dhd_sync_with_dongle(dhd_pub_t *dhd)
 	}
 	DHD_PRINT(("%s: GET_REVINFO device 0x%x, vendor 0x%x, chipnum 0x%x\n", __FUNCTION__,
 		revinfo.deviceid, revinfo.vendorid, revinfo.chipnum));
+	if (((revinfo.deviceid == 0U) || (revinfo.deviceid == 0xFFFFFFFFU)) ||
+		((revinfo.vendorid == 0U) || (revinfo.vendorid == 0xFFFFFFFFU)) ||
+		((revinfo.chipnum  == 0U) || (revinfo.chipnum  == 0xFFFFFFFFU))) {
+		DHD_ERROR(("%s: revinfo returned invalid values\n", __FUNCTION__));
+		goto done;
+	}
 
 	DHD_SSSR_DUMP_INIT(dhd);
 
@@ -5830,8 +5836,9 @@ int dhd_sync_with_dongle(dhd_pub_t *dhd)
 				DHD_ERROR(("%s: rxbufpost_sz memcpy failed\n", __FUNCTION__));
 			}
 
-			if (prot->rxbufpost_sz > DHD_FLOWRING_RX_BUFPOST_PKTSZ_MAX) {
-				DHD_ERROR(("%s: Invalid RxBuf post size : %d, default to %d\n",
+			if ((prot->rxbufpost_sz == 0) ||
+				(prot->rxbufpost_sz > DHD_FLOWRING_RX_BUFPOST_PKTSZ_MAX)) {
+				DHD_ERROR(("%s: invalid RxBuf post size : %d, default to %d\n",
 					__FUNCTION__, prot->rxbufpost_sz,
 					DHD_FLOWRING_RX_BUFPOST_PKTSZ));
 				prot->rxbufpost_sz = DHD_FLOWRING_RX_BUFPOST_PKTSZ;
@@ -7995,6 +8002,14 @@ BCMFASTPATH(dhd_prot_process_msgbuf_rxcpl)(dhd_pub_t *dhd, int ringtype, uint32 
 
 				if (dhd_monitor_enabled(dhd, 0)) {
 					if (msg->flags & BCMPCIE_PKT_FLAGS_FRAME_802_11) {
+#ifdef DHD_LPCAP
+						if (dhd->lpcap_active &&
+							dhd_log_lpcap_is_mgmt_pkt(dhd->osh, pkt)) {
+							/* lpcap have header hence need to pull */
+							PKTPULL(dhd->osh, pkt,
+								sizeof(wl_lpcap_header_v1_t));
+						}
+#endif /* DHD_LPCAP */
 						dhd_rx_mon_pkt(dhd, msg, pkt, msg->cmn_hdr.if_id);
 						continue;
 					} else {
@@ -8018,9 +8033,13 @@ BCMFASTPATH(dhd_prot_process_msgbuf_rxcpl)(dhd_pub_t *dhd, int ringtype, uint32 
 				if (msg->flags & BCMPCIE_PKT_FLAGS_FRAME_802_11) {
 					struct sk_buff *skb = pkt;
 					BCM_REFERENCE(skb);
-					DHD_LOG_PKT(dhd->logger, ntoh16(skb->protocol), skb,
-						skb->len, FILTER_TYPE_MGMT);
-					continue;
+					if (dhd_log_lpcap_is_mgmt_pkt(dhd->osh, skb)) {
+						PKTPULL(dhd->osh, pkt,
+							sizeof(wl_lpcap_header_v1_t));
+						DHD_LOG_PKT(dhd->logger, LOG_TYPE_MGMT,
+							skb, skb->len);
+						continue;
+					}
 				}
 #endif /* DBG_PKT_LPC */
 				if (!pktqhead) {

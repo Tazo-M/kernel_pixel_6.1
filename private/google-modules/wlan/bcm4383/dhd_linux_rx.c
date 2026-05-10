@@ -2,7 +2,7 @@
  * Broadcom Dongle Host Driver (DHD),
  * Linux-specific network interface for receive(rx) path
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -817,8 +817,7 @@ dhd_rx_frame(dhd_pub_t *dhdp, int ifidx, void *pktbuf, int numpkt, uint8 chan)
 			DHD_LOG_ROUTE_EVENTS(dhdp->logger, skb, skb->len);
 		}
 
-		DHD_LOG_PKT(dhdp->logger, ntoh16(skb->protocol), skb, skb->len,
-			FILTER_TYPE_DATA);
+		DHD_LOG_PKT(dhdp->logger, LOG_TYPE_DATA_PKT, skb, skb->len);
 
 		/* Strip header, count, deliver upward */
 		skb_pull(skb, ETH_HLEN);
@@ -1391,6 +1390,14 @@ void
 dhd_rx_mon_pkt(dhd_pub_t *dhdp, host_rxbuf_cmpl_t *msg, void *pkt, int ifidx)
 {
 	dhd_info_t *dhd = (dhd_info_t *)dhdp->info;
+
+	if (dhdp->monitor_iface_up == FALSE) {
+		DHD_PRINT(("%s monitor iface is down. dropping the monitor packet\n", __func__));
+		dhd_prhex("[monitor_packet_dump]", (char *)PKTDATA(dhdp->osh, pkt),
+			MIN(PKTLEN(dhdp->osh, pkt), 64), DHD_ERROR_VAL);
+		PKTFREE(dhdp->osh, pkt, FALSE);
+		return;
+	}
 #ifdef HOST_RADIOTAP_CONV
 	if (dhd->host_radiotap_conv) {
 		uint16 len = 0, offset = 0;

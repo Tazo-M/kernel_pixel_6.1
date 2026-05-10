@@ -1,7 +1,7 @@
 /*
  * Broadcom Dongle Host Driver (DHD), common DHD core.
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -5721,6 +5721,28 @@ wl_show_host_event(dhd_pub_t *dhd_pub, wl_event_msg_t *event, void *event_data,
 		{
 			DHD_INFO(("MACEVENT: WLC_E_AP_BCN_MUTE, MAC %s\n", eabuf));
 			wl_show_host_bcn_mute_miti_event(event, event_data);
+			break;
+		}
+	case WLC_E_SCHED_PM:
+		{
+			const char *sched_pm_event_type;
+			wl_sched_pm_event_t *sched_pm_event =
+				(wl_sched_pm_event_t *)event_data;
+			if (sched_pm_event->event_type == WL_SCHED_PM_EVENT_TEARDOWN) {
+				sched_pm_event_type = "TEARDOWN";
+			} else if (sched_pm_event->event_type ==
+					WL_SCHED_PM_EVENT_LEAKY_AP_DETECTION) {
+				sched_pm_event_type = "LEAKY_AP_DETECTION";
+			} else {
+				sched_pm_event_type = "UNKNOWN EVENT TYPE";
+			}
+			DHD_EVENT(("MACEVENT: %s, MAC %s, event_type %s\n",
+				event_name, eabuf, sched_pm_event_type));
+			break;
+		}
+	case WLC_E_CSI_DATA:
+		{
+			DHD_EVENT(("MACEVENT: %s, MAC %s reason:%d\n", event_name, eabuf, reason));
 			break;
 		}
 	default:

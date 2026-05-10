@@ -1,7 +1,7 @@
 /*
  * Wifi Virtual Interface implementaion
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -132,6 +132,7 @@ _Pragma("GCC diagnostic pop")
 uint disable_ap_macrand = false;
 module_param(disable_ap_macrand, uint, 0660);
 
+
 /* SoftAP related parameters */
 #define DEFAULT_2G_SOFTAP_CHANNEL	1
 #define DEFAULT_2G_SOFTAP_CHANSPEC	0x1001
@@ -199,6 +200,7 @@ struct chan_info {
 	int chan_type;
 };
 #endif
+
 
 #if defined(WL_FW_OCE_AP_SELECT)
 bool wl_cfg80211_is_oce_ap(struct wiphy *wiphy, const u8 *bssid_hint)
@@ -3459,6 +3461,7 @@ done:
 }
 #endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)) || SAE_OFFLD_BKPORT */
 
+
 static s32
 wl_cfg80211_bcn_validate_sec(
 	struct net_device *dev,
@@ -3484,31 +3487,7 @@ wl_cfg80211_bcn_validate_sec(
 		if (wl_validate_wpa2ie(dev, ies->wpa2_ie, bssidx)  < 0) {
 			return BCME_ERROR;
 		}
-
-		/* Plumb PMK for P2P GO case, needed for trigger of 4way HS in FW */
-		if (wl_is_feature_supported(cfg, CFG80211_FEAT_IDAUTH) &&
-			(sec->fw_wpa_auth & WPA2_AUTH_PSK) && crypto && crypto->psk) {
-			wsec_pmk_t pmk = {0};
-
-			pmk.key_len = WL_SUPP_PMK_LEN;
-			if (pmk.key_len > sizeof(pmk.key)) {
-				return -EINVAL;
-			}
-
-			pmk.flags = 0;
-			err = memcpy_s(&pmk.key, sizeof(pmk.key), crypto->psk, pmk.key_len);
-			if (err) {
-				return -EINVAL;
-			}
-
-			err = wldev_ioctl_set(dev, WLC_SET_WSEC_PMK, &pmk, sizeof(pmk));
-			if (err) {
-				WL_ERR(("pmk set with WLC_SET_WSEC_PMK failed, error:%d\n", err));
-				return err;
-			} else {
-				WL_INFORM_MEM(("pmk added succesfully\n"));
-			}
-		}
+		goto set_passphrase;
 	} else if (dev_role == NL80211_IFTYPE_AP) {
 
 		WL_DBG(("SoftAP: validating security"));
@@ -3530,59 +3509,6 @@ wl_cfg80211_bcn_validate_sec(
 			return BCME_ERROR;
 		}
 
-		if (wl_is_feature_supported(cfg, CFG80211_FEAT_IDAUTH) && sec->fw_wpa_auth) {
-			WL_INFORM_MEM(("fw_wpa_auth=0x%x\n", sec->fw_wpa_auth));
-
-			if (sec->fw_wpa_auth & (WPA2_AUTH_PSK | WPA_AUTH_PSK)) {
-				wsec_pmk_t pmk = {0};
-
-				/* For WPA-PSK case, the upper layer provides the PSK (PMK) */
-				if (!crypto || !crypto->psk) {
-					WL_INFORM_MEM(("idauth enabled. crypto->psk is null\n"));
-					/* multi AKM case, host can provide single passphrase for
-					 * wpa-psk and sae. so gracefully proceed for multi AKM
-					 * involving SAE. if SAE is not present and psk null, exit.
-					 */
-					if (!(sec->fw_wpa_auth &
-						(WPA3_AUTH_SAE_PSK | WPA3_AUTH_SAE_EXT_PSK))) {
-						return -EINVAL;
-					}
-				} else {
-					pmk.key_len = WL_SUPP_PMK_LEN;
-					if (pmk.key_len > sizeof(pmk.key)) {
-						return -EINVAL;
-					}
-
-					pmk.flags = 0;
-					err = memcpy_s(&pmk.key,
-						sizeof(pmk.key), crypto->psk, pmk.key_len);
-					if (err) {
-						return -EINVAL;
-					}
-
-					err = wldev_ioctl_set(dev,
-						WLC_SET_WSEC_PMK, &pmk, sizeof(pmk));
-					if (err) {
-						WL_ERR(("WLC_SET_WSEC_PMK failed, err:%d\n", err));
-						return err;
-					} else {
-						WL_INFORM(("pmk added succesfully\n"));
-					}
-				}
-			}
-		}
-		/* Set SAE passphrase */
-		if (wl_is_feature_supported(cfg, CFG80211_FEAT_IDSAE)) {
-			if (sec->fw_wpa_auth & (WPA3_AUTH_SAE_PSK | WPA3_AUTH_SAE_EXT_PSK)) {
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)) || defined(SAE_OFFLD_BKPORT)
-				wl_set_ap_passphrase(dev, crypto);
-				err = wl_set_sae_pwe(dev, crypto->sae_pwe);
-				if (unlikely(err)) {
-					WL_ERR(("Unable to set sae_pwe\n"));
-					return err;
-				}
-#endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)) || SAE_OFFLD_BKPORT */
-			}
 		}
 
 		if (ies->fils_ind_ie &&
@@ -3668,6 +3594,61 @@ wl_cfg80211_bcn_validate_sec(
 				ies->ext_cap_ie->len));
 		}
 #endif /* BCN_PROT_AP && (LINUX_VER >= 5.7) */
+
+set_passphrase:
+	/* Set SAE passphrase and psk if it has rsnoe,rsnoe2,rsnoxe IEs */
+	if (wl_is_feature_supported(cfg, CFG80211_FEAT_IDAUTH) && sec->fw_wpa_auth) {
+		WL_INFORM_MEM(("fw_wpa_auth=0x%x\n", sec->fw_wpa_auth));
+
+		if (sec->fw_wpa_auth & (WPA2_AUTH_PSK | WPA_AUTH_PSK)) {
+			wsec_pmk_t pmk = {0};
+			/* For WPA-PSK case, the upper layer provides the PSK (PMK) */
+			if (!crypto || !crypto->psk) {
+				WL_INFORM_MEM(("idauth enabled. crypto->psk is null\n"));
+				/* multi AKM case, host can provide single passphrase for
+				 * wpa-psk and sae. so gracefully proceed for multi AKM
+				 * involving SAE. if SAE is not present and psk null, exit.
+				 */
+				if (!(sec->fw_wpa_auth &
+					(WPA3_AUTH_SAE_PSK | WPA3_AUTH_SAE_EXT_PSK))) {
+					return -EINVAL;
+				}
+			} else {
+				pmk.key_len = WL_SUPP_PMK_LEN;
+				if (pmk.key_len > sizeof(pmk.key)) {
+					return -EINVAL;
+				}
+
+				pmk.flags = 0;
+				err = memcpy_s(&pmk.key,
+					sizeof(pmk.key), crypto->psk, pmk.key_len);
+				if (err) {
+					return -EINVAL;
+				}
+
+				err = wldev_ioctl_set(dev,
+					WLC_SET_WSEC_PMK, &pmk, sizeof(pmk));
+				if (err) {
+					WL_ERR(("WLC_SET_WSEC_PMK failed, err:%d\n", err));
+					return err;
+				} else {
+					WL_INFORM(("pmk added succesfully\n"));
+				}
+			}
+		}
+	}
+
+	if (wl_is_feature_supported(cfg, CFG80211_FEAT_IDSAE)) {
+		if (sec->fw_wpa_auth & (WPA3_AUTH_SAE_PSK | WPA3_AUTH_SAE_EXT_PSK)) {
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)) || defined(SAE_OFFLD_BKPORT)
+			wl_set_ap_passphrase(dev, crypto);
+			err = wl_set_sae_pwe(dev, crypto->sae_pwe);
+			if (unlikely(err)) {
+				WL_ERR(("Unable to set sae_pwe\n"));
+				return err;
+			}
+#endif /* (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)) || SAE_OFFLD_BKPORT */
+		}
 	}
 
 	WL_INFORM_MEM(("[%s] wpa_auth:0x%x auth:0x%x wsec:0x%x mfp:0x%x\n",
@@ -3725,6 +3706,7 @@ static s32 wl_cfg80211_bcn_set_params(
 }
 #endif /* LINUX_VERSION >= VERSION(3,4,0) || WL_COMPAT_WIRELESS */
 
+
 s32
 wl_cfg80211_parse_ies(const u8 *ptr, u32 len, struct parsed_ies *ies)
 {
@@ -3776,6 +3758,8 @@ wl_cfg80211_parse_ies(const u8 *ptr, u32 len, struct parsed_ies *ies)
 		ies->ext_cap_ie_len = ies->ext_cap_ie->len;
 		WL_DBG_MEM(("Ext Cap IE found. len:%d\n", ies->ext_cap_ie_len));
 	}
+
+
 	return err;
 }
 
@@ -3905,88 +3889,6 @@ wl_cfg80211_ap_timeout_work(struct work_struct *work)
 #endif /* BCMDONGLEHOST */
 }
 
-#if defined(WL_MLO) && defined(WL_MLO_AP)
-#define MAX_ML_AP_LINK    1
-static s32
-wl_mlo_ap_config(struct bcm_cfg80211 *cfg, struct net_device *dev, bool enable)
-{
-	wl_mlo_config_v1_t *mlo_config = NULL;
-	u8 *ioctl_buf = NULL;
-	u32 buflen = WLC_IOCTL_MEDLEN;
-	u8 *rem;
-	u16 rem_len = WLC_IOCTL_MEDLEN;
-	u32 mlo_config_size;
-	s32 ret;
-	u8 num_links = MAX_ML_AP_LINK;
-	struct net_info *netinfo = wl_get_netinfo_by_wdev(cfg, dev->ieee80211_ptr);
-
-	/* Apply MLO config from connect context if chip supports it. */
-	if (!cfg->mlo.supported || !cfg->mlo.eht_softap) {
-		return BCME_OK;
-	}
-
-	/* Create link config and apply. The firmware would create ML
-	 * links based on actual target AP.
-	 */
-	mlo_config_size = sizeof(*mlo_config) + num_links * sizeof(wl_mlo_link_config_v1_t);
-	mlo_config = MALLOCZ(cfg->osh, mlo_config_size);
-	if (!mlo_config) {
-		WL_ERR(("mlo_config alloc failed\n"));
-		return -ENOMEM;
-	}
-
-	if (enable == FALSE) {
-		mlo_config->num_links = 0;
-		mlo_config->mode = WL_MLO_MODE_INVALID;
-	} else {
-		mlo_config->version = WL_MLO_CONFIG_VER_1;
-		mlo_config->length = mlo_config_size;
-		mlo_config->num_links = num_links;
-		mlo_config->mode = MLO_AUTO;
-		mlo_config->link_config[0].chspec = netinfo->ap_chanspec;
-
-		/* use ndev on which connec command recieved as MLD interface */
-		eacopy(dev->dev_addr, &mlo_config->mld_addr.octet);
-		/* Update link addresses based on mld_dev address */
-		wl_cfgvif_mlo_update_linkaddr(mlo_config);
-	}
-
-	ioctl_buf = MALLOCZ(cfg->osh, buflen);
-	if (!ioctl_buf) {
-		WL_ERR(("Failed to alloc ioctl_buf\n"));
-		goto fail;
-	}
-
-	rem = ioctl_buf;
-
-	ret = bcm_pack_xtlv_entry(&rem, &rem_len, WL_MLO_CMD_CONFIG,
-			mlo_config_size, (uint8 *)mlo_config, BCM_XTLV_OPTION_ALIGN32);
-	if (unlikely(ret)) {
-		goto fail;
-	}
-
-	ret = wldev_iovar_setbuf(dev, "mlo", ioctl_buf, (buflen - rem_len),
-		cfg->ioctl_buf, WLC_IOCTL_MAXLEN, &cfg->ioctl_buf_sync);
-	if (unlikely(ret)) {
-		WL_ERR(("mlo_config set error (%d)\n", ret));
-	} else {
-		WL_INFORM_MEM(("[%s] mlo_config applied. mode:%d links:%d flags:0x%x\n",
-			dev->name, mlo_config->mode, mlo_config->num_links, mlo_config->flags));
-	}
-
-fail:
-	if (ioctl_buf) {
-		MFREE(cfg->osh, ioctl_buf, buflen);
-	}
-
-	if (mlo_config) {
-		MFREE(cfg->osh, mlo_config, mlo_config_size);
-	}
-
-	/* MLO config is not fatal for connection. Proceed with legacy mode */
-	return BCME_OK;
-}
-#endif /* WL_MLO && WL_MLO_AP */
 
 static s32
 wl_cfg80211_bcn_bringup_ap(
@@ -4044,11 +3946,6 @@ wl_cfg80211_bcn_bringup_ap(
 	/* Do abort scan before creating GO */
 	wl_cfgscan_cancel_scan(cfg);
 
-#if defined(WL_MLO) && defined(WL_MLO_AP)
-	if (IS_AP_IFACE(ndev_to_wdev(dev)) && cfg->mlo.supported && cfg->mlo.eht_softap) {
-		wl_mlo_ap_config(cfg, dev, TRUE);
-	}
-#endif /* WL_MLO && WL_MLO_AP */
 
 	if (dev_role == NL80211_IFTYPE_P2P_GO) {
 		is_bssup = wl_cfg80211_bss_isup(dev, bssidx);
@@ -4307,14 +4204,17 @@ wl_cfg80211_config_bss_selector(
 	}
 
 	if (sae_h2e_required) {
-		u32 sae_pwe = SAE_PWE_H2E;
-		err = wl_cfg80211_set_wsec_info(dev, &sae_pwe,
-				sizeof(sae_pwe), WL_WSEC_INFO_BSS_SAE_PWE);
-		if (unlikely(err)) {
-			WL_ERR(("set wsec_info_sae_pwe failed \n"));
-		}
-	}
+		{
+			u32 sae_pwe = SAE_PWE_H2E;
+			err = wl_cfg80211_set_wsec_info(dev, &sae_pwe,
+					sizeof(sae_pwe), WL_WSEC_INFO_BSS_SAE_PWE);
+			if (unlikely(err)) {
+				WL_ERR(("set wsec_info_sae_pwe failed \n"));
+			}
 
+		}
+
+	}
 	WL_INFORM_MEM(("Config BSS Selector Done err %d, h2e_req %d\n",
 		err, sae_h2e_required));
 
@@ -4350,6 +4250,7 @@ wl_cfg80211_parse_ap_ies(
 		err = -EINVAL;
 		goto fail;
 	}
+
 
 	vndr = (const u8 *)info->proberesp_ies;
 	vndr_ie_len = (uint32)info->proberesp_ies_len;
@@ -5005,11 +4906,6 @@ wl_cfg80211_stop_ap(
 	}
 #endif /* DYN_RSDB_ROAM_DISABLE */
 
-#if defined(WL_MLO) && defined(WL_MLO_AP)
-	if (IS_AP_IFACE(ndev_to_wdev(dev)) && cfg->mlo.supported && cfg->mlo.eht_softap) {
-		wl_mlo_ap_config(cfg, dev, FALSE);
-	}
-#endif /* WL_MLO && WL_MLO_AP */
 
 #ifdef BCMDONGLEHOST
 	/* Enable packet filter */
@@ -7831,6 +7727,11 @@ wl_set_ap_suspend_error_handler(struct net_device *ndev, bool suspend)
 }
 
 #define MAX_AP_RESUME_TIME   5000
+static bool ap_created_condition(struct bcm_cfg80211 *cfg, struct net_device *ndev)
+{
+	return wl_get_drv_status(cfg, AP_CREATED, ndev);
+}
+
 int
 wl_set_ap_suspend(struct net_device *dev, bool suspend, char *ifname)
 {
@@ -7840,7 +7741,6 @@ wl_set_ap_suspend(struct net_device *dev, bool suspend, char *ifname)
 	int ret = BCME_OK;
 	bool is_bssup = FALSE;
 	int bssidx;
-	unsigned long start_j;
 	int time_to_sleep = MAX_AP_RESUME_TIME;
 
 	dhdp = (dhd_pub_t *)(cfg->pub);
@@ -7886,30 +7786,16 @@ wl_set_ap_suspend(struct net_device *dev, bool suspend, char *ifname)
 			goto exit;
 		}
 
-		while (TRUE) {
-			start_j = get_jiffies_64();
-			/* Wait for Linkup event to mark successful AP bring up */
-			ret = wait_event_interruptible_timeout(cfg->netif_change_event,
-				wl_get_drv_status(cfg, AP_CREATED, ndev),
-				msecs_to_jiffies(time_to_sleep));
-			if (ret == -ERESTARTSYS) {
-				WL_ERR(("waitqueue was interrupted by a signal\n"));
-				time_to_sleep -= jiffies_to_msecs(get_jiffies_64() - start_j);
-				if (time_to_sleep <= 0) {
-					WL_ERR(("time to sleep hits 0\n"));
-					ret = BCME_NOTUP;
-					goto exit;
-				}
-			} else if (ret == 0 || !wl_get_drv_status(cfg, AP_CREATED, ndev)) {
-				WL_ERR(("AP resume failed!\n"));
-				ret = BCME_NOTUP;
-				goto exit;
-			} else {
-				wl_set_drv_status(cfg, CONNECTED, ndev);
-				wl_clr_drv_status(cfg, AP_CREATING, ndev);
-				ret = BCME_OK;
-				break;
-			}
+		ret = wl_cfg80211_wait_interruptible(cfg, ndev, ap_created_condition,
+				time_to_sleep);
+		if (ret > 0 && wl_get_drv_status(cfg, AP_CREATED, ndev)) {
+			wl_set_drv_status(cfg, CONNECTED, ndev);
+			wl_clr_drv_status(cfg, AP_CREATING, ndev);
+			ret = BCME_OK;
+		} else {
+			WL_ERR(("AP resume failed!\n"));
+			ret = BCME_NOTUP;
+			goto exit;
 		}
 	} else {
 		/* bssup + resume or bssdown + suspend,
@@ -8721,6 +8607,52 @@ wl_cfgvif_get_iftype_count(struct bcm_cfg80211 *cfg, wl_iftype_t iftype)
 	return count;
 }
 
+int
+wl_set_ant_config(struct net_device *dev, uint set_chain)
+{
+	char iobuf[WLC_IOCTL_SMLEN];
+	int err = BCME_OK;
+	uint32 cur_rxchain;
+
+	memset(iobuf, 0, WLC_IOCTL_SMLEN);
+
+	err = wldev_iovar_getint(dev, "rxchain", &cur_rxchain);
+	if (cur_rxchain != 3) {
+		WL_ERR(("%s: Rxchain and Txchain configuration doesn't match\n", __FUNCTION__));
+		return BCME_ERROR;
+	} else if (cur_rxchain == 3) {
+		err = wldev_iovar_setint(dev, "txchain", set_chain);
+		if (err != BCME_OK) {
+			WL_ERR(("%s: Failed to set txchain[%d], err=%d\n",
+				__FUNCTION__, set_chain, err));
+		}
+	}
+
+	return err;
+}
+
+int
+wl_get_ant_config(struct net_device *dev, void *param)
+{
+	uint32 *cur_txchain = (uint32*)param;
+	char iobuf[WLC_IOCTL_SMLEN];
+	int err = BCME_OK;
+
+	memset(iobuf, 0, WLC_IOCTL_SMLEN);
+
+	/* Check the interface type */
+
+	err = wldev_iovar_getint(dev, "txchain", cur_txchain);
+	if (unlikely(err)) {
+		WL_ERR(("%s: Failed to get txchain, err=%d\n",
+			__FUNCTION__, err));
+	} else {
+		WL_INFORM_MEM(("\n%s: Txchain value = %d\n", __FUNCTION__, *cur_txchain));
+	}
+
+	return err;
+}
+
 #ifdef CUSTOM_SOFTAP_SET_ANT
 int
 wl_set_softap_antenna(struct net_device *dev, char *ifname, int set_chain)
@@ -9367,7 +9299,7 @@ exit:
 	return err;
 }
 
-static u32
+u32
 wl_get_max_bw_for_band(u32 chspec_band)
 {
 	u32 bw;
@@ -9558,7 +9490,6 @@ exit:
 }
 #endif /* KEEP_ALIVE && OEM_ANDROID */
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0))
 s32
 wl_cfgvif_set_eht_features(struct net_device *dev, struct bcm_cfg80211 *cfg,
 	u32 eht_mask)
@@ -9607,6 +9538,9 @@ wl_cfgvif_set_eht_features(struct net_device *dev, struct bcm_cfg80211 *cfg,
 						v32.val));
 			}
 		}
+		if (eht_mask & DHD_ENABLE_AP_EHT) {
+			v32.val |= (EHT_FEATURES_EHT_AP | EHT_FEATURES_CRIT_UPDATE);
+		}
 	}
 
 	if (eht_feature == v32.val) {
@@ -9633,7 +9567,6 @@ wl_cfgvif_set_eht_features(struct net_device *dev, struct bcm_cfg80211 *cfg,
 exit:
 	return err;
 }
-#endif /* LINUX_VERSION_CODE >= KERNEL_VERSION(6, 0, 0) */
 
 s32
 wl_cfgvif_get_eht_features(struct net_device *dev, u32 *eht_feature_val)
@@ -10078,3 +10011,4 @@ exit:
 	return err;
 }
 #endif /* WL_SUPPORT_ACS */
+

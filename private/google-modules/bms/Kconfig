@@ -291,3 +291,11 @@ config HL7132
 	depends on I2C && OF
 	help
 	  Say Y to enable support for the HL7132 direct charger.
+
+config GGAUGE_HEALTH_MONITOR
+    tristate "Google Gauge Health Monitor"
+    depends on OF && VIMON_MAX77779
+    help
+      Say Y or M here to enable the Google Gauge Health Monitor driver
+      for capturing dV/dt data during charging state changes.
+      This depends on the MAX77779 VIMON driver.

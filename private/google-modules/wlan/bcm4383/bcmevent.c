@@ -1,7 +1,7 @@
 /*
  * bcmevent read-only data shared by kernel or app layers
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -251,11 +251,13 @@ static const bcmevent_name_str_t bcmevent_names[] = {
 	BCMEVENT_NAME(WLC_E_BCN_TSF),
 	BCMEVENT_NAME(WLC_E_OWE_INFO),
 	BCMEVENT_NAME(WLC_E_ULMU_DISABLED_REASON_UPD),
+	BCMEVENT_NAME(WLC_E_CSI_DATA),
 	BCMEVENT_NAME(WLC_E_EDS_EVENT),
 	BCMEVENT_NAME(WLC_E_ICM),
 	BCMEVENT_NAME(WLC_E_AP_BCN_MUTE),
 	BCMEVENT_NAME(WLC_E_VLPTPC),
-	BCMEVENT_NAME(WLC_E_SBI_SC_EVENT)
+	BCMEVENT_NAME(WLC_E_SBI_SC_EVENT),
+	BCMEVENT_NAME(WLC_E_SCHED_PM)
 };
 
 const char *bcmevent_get_name(uint event_type)

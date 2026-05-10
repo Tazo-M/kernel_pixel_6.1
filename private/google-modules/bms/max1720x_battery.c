@@ -231,8 +231,6 @@ struct max1720x_chip {
 	int bhi_recalibration_algo; /* 0:release, 1:internal */
 	int bhi_target_capacity;
 
-	struct wakeup_source *get_prop_ws;
-
 	int timerh_base;
 
 	/* Current Offset */
@@ -261,6 +259,14 @@ struct max1720x_chip {
 
 	bool present;
 	ktime_t not_present_start_time;
+
+	/* monitor timer register and battery removal bit */
+	struct delayed_work stuck_monitor_work;
+	u16 timer;
+	/* -1: Unset by userspace; 0: Retries exhausted; >0: Remaining retry attempts */
+	int stuck_reset_retry;
+	bool is_timer_stuck;
+	bool is_battery_removal;
 };
 
 #define MAX1720_EMPTY_VOLTAGE(profile, temp, cycle) \
@@ -493,16 +499,6 @@ static inline int reg_to_cycles(u32 val, int gauge_type)
 		/* LSB: 16% of one cycle */
 		return DIV_ROUND_CLOSEST(val * 16, 100);
 	}
-}
-
-static inline int reg_to_vempty(u16 val)
-{
-	return ((val >> 7) & 0x1FF) * 10;
-}
-
-static inline int reg_to_vrecovery(u16 val)
-{
-	return (val & 0x7F) * 40;
 }
 
 /* b/177099997 TaskPeriod ----------------------------------------------- */
@@ -1126,6 +1122,36 @@ static ssize_t bypass_chargelimit_mode_show(struct device *dev, struct device_at
 }
 
 static DEVICE_ATTR_RW(bypass_chargelimit_mode);
+
+static ssize_t stuck_reset_retry_store(struct device *dev,
+				       struct device_attribute *attr,
+				       const char *buf, size_t count)
+{
+	struct power_supply *psy = container_of(dev, struct power_supply, dev);
+	struct max1720x_chip *chip = power_supply_get_drvdata(psy);
+	int val, ret;
+
+	ret = kstrtoint(buf, 0, &val);
+	if (ret < 0)
+		return ret;
+
+	if (chip->stuck_reset_retry == -1)
+		chip->stuck_reset_retry = val;
+
+	return count;
+}
+
+static ssize_t stuck_reset_retry_show(struct device *dev,
+				      struct device_attribute *attr,
+				      char *buf)
+{
+	struct power_supply *psy = container_of(dev, struct power_supply, dev);
+	struct max1720x_chip *chip = power_supply_get_drvdata(psy);
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n", chip->stuck_reset_retry);
+}
+
+static DEVICE_ATTR_RW(stuck_reset_retry);
 
 /* lsb 1/256, race with max1720x_model_work()  */
 static int max1720x_get_capacity_raw(struct max1720x_chip *chip, u16 *data)
@@ -2638,14 +2664,12 @@ static int max1720x_get_property(struct power_supply *psy,
 	int rc, err = 0;
 	u16 data = 0;
 
-	__pm_stay_awake(chip->get_prop_ws);
 	mutex_lock(&chip->model_lock);
 
 	pm_runtime_get_sync(chip->dev);
 	if (!chip->init_complete || !chip->resume_complete) {
 		pm_runtime_put_sync(chip->dev);
 		mutex_unlock(&chip->model_lock);
-		__pm_relax(chip->get_prop_ws);
 		return -EAGAIN;
 	}
 	pm_runtime_put_sync(chip->dev);
@@ -2743,7 +2767,6 @@ static int max1720x_get_property(struct power_supply *psy,
 			if (!chip->por)
 				max1720x_check_por(chip);
 			mutex_unlock(&chip->model_lock);
-			__pm_relax(chip->get_prop_ws);
 			return err;
 		}
 		break;
@@ -2787,7 +2810,6 @@ static int max1720x_get_property(struct power_supply *psy,
 		pr_debug("error %d reading prop %d\n", err, psp);
 
 	mutex_unlock(&chip->model_lock);
-	__pm_relax(chip->get_prop_ws);
 
 	return err;
 }
@@ -2977,14 +2999,12 @@ static int max1720x_gbms_get_property(struct power_supply *psy,
 	int err = 0;
 	u16 data = 0;
 
-	__pm_stay_awake(chip->get_prop_ws);
 	mutex_lock(&chip->model_lock);
 
 	pm_runtime_get_sync(chip->dev);
 	if (!chip->init_complete || !chip->resume_complete) {
 		pm_runtime_put_sync(chip->dev);
 		mutex_unlock(&chip->model_lock);
-		__pm_relax(chip->get_prop_ws);
 		return -EAGAIN;
 	}
 	pm_runtime_put_sync(chip->dev);
@@ -3034,6 +3054,9 @@ static int max1720x_gbms_get_property(struct power_supply *psy,
 	case GBMS_PROP_AAFV_OFFSET:
 		val->prop.intval = chip->aafv;
 		break;
+	case GBMS_PROP_AACV_OFFSET:
+		/* not support */
+		break;
 	case GBMS_PROP_NEED_CHARGE_TO_FULL:
 		if (chip->gauge_type != MAX_M5_GAUGE_TYPE)
 			break;
@@ -3054,7 +3077,6 @@ static int max1720x_gbms_get_property(struct power_supply *psy,
 		pr_debug("error %d reading prop %d\n", err, psp);
 
 	mutex_unlock(&chip->model_lock);
-	__pm_relax(chip->get_prop_ws);
 
 	return err;
 }
@@ -3132,6 +3154,9 @@ static int max1720x_gbms_set_property(struct power_supply *psy,
 		rc = max1720x_aafv_update(chip);
 		mutex_unlock(&chip->model_lock);
 		break;
+	case GBMS_PROP_AACV_OFFSET:
+		/* not support */
+		break;
 	case GBMS_PROP_NEED_CHARGE_TO_FULL:
 		rc = maxfg_update_bypass_charge_limit(chip->ce_log, chip->dev,
 						      &chip->regmap, &chip->bypass_chargelimit,
@@ -3180,11 +3205,12 @@ static int max1720x_gbms_property_is_writeable(struct power_supply *psy,
  * the delay for volatile register access (rset->map[2]) expires. Need a lock
  * only if using this after _init()
  */
+#define MAX17201_MAX_VALID_TEMP 600 /* 60 degree C */
 static int max17x0x_fg_reset(struct max1720x_chip *chip)
 {
 	const struct maxfg_reg *rset;
 	bool done = false;
-	int err;
+	int err, loops;
 
 	rset = maxfg_find_by_tag(&chip->regmap_nvram, MAXFG_TAG_rset);
 	if (!rset)
@@ -3198,10 +3224,11 @@ static int max17x0x_fg_reset(struct max1720x_chip *chip)
 		dev_err(chip->dev, "FG_RESET error writing Config2 (%d)\n",
 				   err);
 	} else {
-		int loops = 10; /* 10 * MAX17X0X_TPOR_MS = 1.5 secs */
 		u16 cfg2 = 0;
 
-		for ( ; loops ; loops--) {
+
+		/* 10 * MAX17X0X_TPOR_MS = 1.5 secs */
+		for (loops = 0; loops < 10; loops++) {
 			msleep(MAX17X0X_TPOR_MS);
 
 			err = REGMAP_READ(&chip->regmap, rset->map16[0], &cfg2);
@@ -3212,13 +3239,29 @@ static int max17x0x_fg_reset(struct max1720x_chip *chip)
 			}
 		}
 
-		if (!done)
-			dev_err(chip->dev, "FG_RESET error rst not clearing\n");
-		else
+		if (done)
 			dev_info(chip->dev, "FG_RESET cleared in %dms\n",
-				loops * MAX17X0X_TPOR_MS + rset->map16[2]);
-
+				 (loops + 1) * MAX17X0X_TPOR_MS + rset->map16[2]);
+		else
+			dev_err(chip->dev, "FG_RESET error rst not clearing\n");
 	}
+
+	/* 30 * MAX17X0X_TPOR_MS = 4.5 secs to wait until temp reading is valid */
+	for (loops = 0; loops < 30; loops++) {
+		u16 temp;
+
+		err = maxfg_reg_read(&chip->regmap, MAXFG_TAG_temp, &temp);
+		dev_info(chip->dev, "FG_RESET verify temp=%d(0x%04X), loops=%d\n",
+			 reg_to_deci_deg_cel(temp), temp, loops);
+		if (err == 0 && reg_to_deci_deg_cel(temp) < MAX17201_MAX_VALID_TEMP)
+			break;
+
+		msleep(MAX17X0X_TPOR_MS);
+	}
+
+	if (loops == 30)
+		dev_err(chip->dev, "FG_RESET temperature not valid after %dms\n",
+			loops * MAX17X0X_TPOR_MS);
 
 	return 0;
 }
@@ -3455,6 +3498,89 @@ static irqreturn_t max1720x_fg_irq_thread_fn(int irq, void *obj)
 	return IRQ_HANDLED;
 }
 
+#define MAX17201_FG_STUCK_PULL_MS	30000
+static void max17201_fg_stuck_monitor_work(struct work_struct *work)
+{
+	struct max1720x_chip *chip = container_of(work, struct max1720x_chip,
+						  stuck_monitor_work.work);
+	u16 timer = 0, status = 0, vcell = 0, vfocv = 0, temp = 0, curr = 0, repsoc = 0;
+	u16 config = 0, misccfg = 0, fstat = 0, vconv = 0, fstat2 = 0, packcfg = 0, hconfig2 = 0;
+	u16 voltraw = 0, hconfig = 0;
+	int ret;
+	bool was_stuck = chip->is_timer_stuck, was_br = chip->is_battery_removal;
+	bool need_reset = false;
+
+	if (chip->por)
+		goto done;
+
+	ret = REGMAP_READ(&chip->regmap, MAX1720X_TIMER, &timer);
+	if (ret < 0) {
+		dev_info(chip->dev, "%s: failed to read Timer (%d)\n", __func__, ret);
+		goto done;
+	}
+
+	ret = REGMAP_READ(&chip->regmap, MAX1720X_STATUS, &status);
+	if (ret < 0) {
+		dev_info(chip->dev, "%s: failed to read Status (%d)\n", __func__, ret);
+		goto done;
+	}
+
+	if (chip->timer != 0 && chip->timer == timer) {
+		chip->is_timer_stuck = true;
+		need_reset = chip->stuck_reset_retry > 0;
+	} else {
+		chip->timer = timer;
+		chip->is_timer_stuck = false;
+	}
+
+	chip->is_battery_removal = !!(status & MAX1720X_STATUS_BR);
+
+	/*  log before reset or state changed */
+	if (!need_reset && chip->is_timer_stuck == was_stuck && chip->is_battery_removal == was_br)
+		goto done;
+
+	ret = REGMAP_READ(&chip->regmap, MAX1720X_VCELL, &vcell);
+	ret |= REGMAP_READ(&chip->regmap, MAX1720X_VFOCV, &vfocv);
+	ret |= REGMAP_READ(&chip->regmap, MAX1720X_CURRENT, &curr);
+	ret |= REGMAP_READ(&chip->regmap, MAX1720X_TEMP, &temp);
+	ret |= REGMAP_READ(&chip->regmap, MAX1720X_REPSOC, &repsoc);
+	ret |= REGMAP_READ(&chip->regmap, MAX1720X_CONFIG, &config);
+	ret |= REGMAP_READ(&chip->regmap, MAX1720X_MISCCFG, &misccfg);
+	ret |= REGMAP_READ(&chip->regmap, MAX1720X_FSTAT, &fstat);
+	ret |= REGMAP_READ(&chip->regmap, MAX1720X_VCONVERT, &vconv);
+	ret |= REGMAP_READ(&chip->regmap_nvram, MAX1720X_FSTAT2, &fstat2);
+	ret |= REGMAP_READ(&chip->regmap, MAX1720X_PACKCFG, &packcfg);
+	ret |= REGMAP_READ(&chip->regmap_nvram, MAX1720X_HCONFIG2, &hconfig2);
+	ret |= REGMAP_READ(&chip->regmap, MAX1720X_VOLT_RAW, &voltraw);
+	ret |= REGMAP_READ(&chip->regmap_nvram, MAX1720X_HCONFIG, &hconfig);
+
+	if (ret != 0)
+		dev_info(chip->dev, "%s: failed to read registers\n", __func__);
+
+	gbms_logbuffer_devlog(chip->monitor_log, chip->dev, LOGLEVEL_INFO, 0, LOGLEVEL_INFO,
+			      "%#04X %d %d %08X %04X %04X %04X %04X %04X %04X %04X %04X %04X %04X %04X %04X %04X %04X %04X %04X",
+			      MONITOR_TAG_AB, GET_BIT_POSITION(MAXFG_EVENT_STUCK),
+			      chip->is_timer_stuck, (unsigned int)ktime_get_real_seconds(),
+			      timer, status, vcell, vfocv, curr, temp, repsoc, config, misccfg,
+			      fstat, vconv, fstat2, packcfg, hconfig2, voltraw, hconfig);
+
+	/* send uevent to notify vendor logger */
+	kobject_uevent(&chip->dev->kobj, KOBJ_CHANGE);
+
+	if (need_reset) {
+		dev_info(chip->dev, "max17201 stuck detected, initiating reset.\n");
+		mutex_lock(&chip->model_lock);
+		max1720x_full_reset(chip);
+		max17x0x_fg_reset(chip);
+		mutex_unlock(&chip->model_lock);
+		chip->stuck_reset_retry--;
+	}
+
+done:
+	schedule_delayed_work(&chip->stuck_monitor_work,
+			      msecs_to_jiffies(MAX17201_FG_STUCK_PULL_MS));
+}
+
 /* used to find batt_node and chemistry dependent FG overrides */
 static int max1720x_read_batt_id(int *batt_id, const struct max1720x_chip *chip)
 {
@@ -3468,6 +3594,38 @@ static int max1720x_read_batt_id(int *batt_id, const struct max1720x_chip *chip)
 	if (rc == 0) {
 		dev_warn(chip->dev, "forcing battery RID %d\n", temp_id);
 		*batt_id = temp_id;
+		return 0;
+	}
+
+	/* add flip side battery ID: b/465345352#comment14 */
+	if (chip->gauge_type == MAX1720X_GAUGE_TYPE) {
+		u16 cell_type = 0;
+
+		rc = REGMAP_READ(&chip->regmap_nvram, MAX1720X_NUSER1D1, &cell_type);
+		if (rc < 0) {
+			dev_warn(chip->dev, "failed to read NUSER1D1, rc=%d\n", rc);
+			*batt_id = 0;
+			return 0;
+		}
+
+		switch (cell_type & 0xFF) {
+		case 'A': /* ATL */
+			*batt_id = 1;
+			break;
+		case 'C': /* COS */
+			*batt_id = 2;
+			break;
+		case 'L': /* LSN */
+			*batt_id = 3;
+			break;
+		case 'W': /* LWN */
+			*batt_id = 4;
+			break;
+		default:
+			*batt_id = 0;
+			break;
+		}
+
 		return 0;
 	}
 
@@ -4682,6 +4840,10 @@ static int max17x0x_init_sysfs(struct max1720x_chip *chip)
 		ret = device_create_file(dev, &dev_attr_rc_switch_enable);
 		if (ret)
 			dev_err(dev, "Failed to create rc_switch_enable attribute\n");
+	} else if (chip->gauge_type == MAX1720X_GAUGE_TYPE) {
+		ret = device_create_file(dev, &dev_attr_stuck_reset_retry);
+		if (ret)
+			dev_err(dev, "Failed to create stuck_reset_retry attribute\n");
 	}
 
 	de = debugfs_create_dir(chip->max1720x_psy_desc.psy_dsc.name, 0);
@@ -6498,10 +6660,6 @@ static int max1720x_probe(struct i2c_client *client,
 	/* fuel gauge model needs to know the batt_id */
 	mutex_init(&chip->model_lock);
 
-	chip->get_prop_ws = wakeup_source_register(NULL, "GetProp");
-	if (!chip->get_prop_ws)
-		dev_info(chip->dev, "failed to register wakeup sources\n");
-
 	chip->max1720x_psy_desc.psy_dsc.type = POWER_SUPPLY_TYPE_BATTERY;
 	chip->max1720x_psy_desc.psy_dsc.get_property = max1720x_get_property;
 	chip->max1720x_psy_desc.psy_dsc.set_property = max1720x_set_property;
@@ -6574,6 +6732,13 @@ static int max1720x_probe(struct i2c_client *client,
 
 	schedule_delayed_work(&chip->init_work, 0);
 
+	if (chip->gauge_type == MAX1720X_GAUGE_TYPE) {
+		chip->stuck_reset_retry = -1;
+		INIT_DELAYED_WORK(&chip->stuck_monitor_work, max17201_fg_stuck_monitor_work);
+		schedule_delayed_work(&chip->stuck_monitor_work,
+				      msecs_to_jiffies(MAX17201_FG_STUCK_PULL_MS));
+	}
+
 	return 0;
 
 psy_unregister:
@@ -6600,6 +6765,8 @@ static void max1720x_remove(struct i2c_client *client)
 	cancel_delayed_work(&chip->init_work);
 	cancel_delayed_work(&chip->model_work);
 	cancel_delayed_work(&chip->rc_switch.switch_work);
+	if (chip->gauge_type == MAX1720X_GAUGE_TYPE)
+		cancel_delayed_work(&chip->stuck_monitor_work);
 
 	disable_irq_wake(chip->primary->irq);
 	device_init_wakeup(chip->dev, false);
@@ -6611,7 +6778,6 @@ static void max1720x_remove(struct i2c_client *client)
 		i2c_unregister_device(chip->secondary);
 
 	maxfg_free_capture_buf(&chip->cb_lh);
-	wakeup_source_unregister(chip->get_prop_ws);
 }
 
 static const struct of_device_id max1720x_of_match[] = {

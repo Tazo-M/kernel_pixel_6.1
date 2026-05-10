@@ -1,7 +1,7 @@
 /*
  * Linux cfg80211 Vendor Extension Code
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -41,6 +41,8 @@
 #define ETHERTYPE_IPV6 0x86dd /* IP protocol version 6 */
 #define MAX_CACHED_SCAN_RESULT 20u
 #define WL_SCAN_DBG(x) WL_TRACE(x)
+
+#include <wifi_stats.h>
 
 enum brcm_vendor_attr {
 	BRCM_ATTR_DRIVER_CMD		= 0,
@@ -776,7 +778,10 @@ typedef enum wl_vendor_event {
 	GOOGLE_NAN_EVENT_PAIRING_END = 52,
 	GOOGLE_NAN_EVENT_BOOTSTRAPPING_REQ_IND = 53,
 	GOOGLE_NAN_EVENT_BOOTSTRAPPING_CONFIRM = 54,
-	BRCM_VENDOR_EVENT_LAST
+	SYNA_VENDOR_EVENT_SCHED_PM = 56,
+	SYNA_VENDOR_EVENT_TID_LINK_MAPPING = 57,
+	SYNA_VENDOR_EVENT_CSI_REPORT = 58,
+	VENDOR_EVENT_LAST
 } wl_vendor_event_t;
 
 enum andr_wifi_attr {
@@ -962,6 +967,65 @@ typedef enum {
 	WIFI_UTCTIME_USEC               = 3
 } softap_tsfinfo_attribute;
 #endif /* BCN_TSFINFO */
+
+#ifdef WL_TWT
+typedef enum {
+	WIFI_TWT_EVENT_SETUP	= 1,
+	WIFI_TWT_EVENT_TEARDOWN	= 2,
+	WIFI_TWT_EVENT_INFO_FRM	= 3,
+	WIFI_TWT_EVENT_NOTIFY	= 4
+} wifi_twt_sub_event;
+
+typedef enum {
+	WIFI_TWT_ATTR_NONE		= 0,
+	WIFI_TWT_ATTR_SUB_EVENT		= 1,
+	WIFI_TWT_ATTR_REASON_CODE	= 2,
+	WIFI_TWT_ATTR_STATUS		= 3,
+	WIFI_TWT_ATTR_SETUP_CMD		= 4,
+	WIFI_TWT_ATTR_FLOW_FLAGS	= 5,
+	WIFI_TWT_ATTR_FLOW_ID		= 6,
+	WIFI_TWT_ATTR_CHANNEL		= 7,
+	WIFI_TWT_ATTR_NEGOTIATION_TYPE	= 8,
+	WIFI_TWT_ATTR_WAKETIME_H	= 9,
+	WIFI_TWT_ATTR_WAKETIME_L	= 10,
+	WIFI_TWT_ATTR_WAKE_DURATION	= 11,
+	WIFI_TWT_ATTR_WAKE_INTERVAL	= 12,
+	WIFI_TWT_ATTR_BID		= 13,
+	WIFI_TWT_ATTR_ALLTWT		= 14,
+	WIFI_TWT_ATTR_NEXT_TWT_H	= 15,
+	WIFI_TWT_ATTR_NEXT_TWT_L	= 16,
+	WIFI_TWT_ATTR_CONFIG_ID		= 17,
+	WIFI_TWT_ATTR_NOTIFICATION	= 18,
+	WIFI_TWT_ATTR_FLOW_TYPE		= 19,
+	WIFI_TWT_ATTR_TRIGGER_TYPE	= 20,
+
+	WIFI_TWT_ATTR_MAX
+} wifi_twt_attribute;
+#endif /* WL_TWT */
+
+#ifdef WLSCHED_PM
+typedef enum {
+	WIFI_SCHED_PM_ATTR_NONE		= 0,
+	WIFI_SCHED_PM_ATTR_SUB_EVENT	= 1,
+	WIFI_SCHED_PM_ATTR_REASON_CODE	= 2,
+	WIFI_SCHED_PM_ATTR_STATUS	= 3,
+	WIFI_SCHED_PM_ATTR_EVENT_ID	= 4,
+	WIFI_SCHED_PM_ATTR_MAX
+} wifi_sched_pm_attribute;
+#endif /* WLSCHED_PM */
+
+typedef enum {
+	WIFI_CSI_REPORT_ATTR_VERSION     = 0,
+	WIFI_CSI_REPORT_ATTR_DATA_VER_1  = 1
+} wifi_csi_report_attribute_t;
+
+typedef enum {
+	WIFI_TID_LINK_MAPPING_ATTR_DEFAULT_MAPPING  = 0,
+	WIFI_TID_LINK_MAPPING_ATTR_NUM_LINKS        = 1,
+	WIFI_TID_LINK_MAPPING_ATTR_LINK_ID          = 2,
+	WIFI_TID_LINK_MAPPING_ATTR_STATUS           = 3,
+	WIFI_TID_LINK_MAPPING_ATTR_MAX
+} wifi_tid_link_map_attribute;
 
 typedef enum {
 	/**
@@ -1248,6 +1312,8 @@ int wl_cfgtwt_session_resume(struct wiphy *wiphy,
 	struct wireless_dev *wdev, const void  *data, int len);
 #endif /* !WL_TWT && WL_TWT_HAL_IF */
 
+extern void fill_chanspec_to_channel_info(chanspec_t cur_chanspec,
+        wifi_channel_info *channel, int *cur_band);
 extern int wl_cfgvendor_multista_set_primary_connection(struct wiphy *wiphy,
 	struct wireless_dev *wdev, const void  *data, int len);
 

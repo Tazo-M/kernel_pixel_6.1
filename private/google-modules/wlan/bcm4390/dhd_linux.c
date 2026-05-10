@@ -1,7 +1,7 @@
 /*
  * Basically selected code segments from usb-cdc.c and usb-rndis.c
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -5570,14 +5570,21 @@ dhd_monitor_open(struct net_device *net)
 	}
 #ifdef DHD_ART
 	else {
-		u8 random_mac_addr[ETH_ALEN];
 		DHD_PRINT(("dhd_monitor_open: ART mode\n"));
-		RANDOM_BYTES(random_mac_addr, ETHER_ADDR_LEN);
-		ETHER_SET_UNICAST(random_mac_addr);
-		ETHER_SET_LOCALADDR(random_mac_addr);
+		/* If art_mac_addr is not initialized, use random macaddr */
+		if (ETHER_ISNULLADDR(dhdp->art_mac_addr)) {
+			u8 random_mac_addr[ETH_ALEN];
+			DHD_PRINT(("dhd_monitor_open: ART mode\n"));
+			RANDOM_BYTES(random_mac_addr, ETHER_ADDR_LEN);
+			ETHER_SET_UNICAST(random_mac_addr);
+			ETHER_SET_LOCALADDR(random_mac_addr);
+			wdev = wl_cfg80211_add_if(cfg, primary_ndev,
+				WL_IF_TYPE_ART, net->name, random_mac_addr);
+		} else {
+			wdev = wl_cfg80211_add_if(cfg, primary_ndev,
+				WL_IF_TYPE_ART, net->name, dhdp->art_mac_addr);
+		}
 
-		wdev = wl_cfg80211_add_if(cfg, primary_ndev,
-			WL_IF_TYPE_ART, net->name, random_mac_addr);
 		if (!wdev) {
 			ret = -ENODEV;
 			goto exit;
@@ -5697,7 +5704,7 @@ dhd_monitor_stop(struct net_device *net)
 	DHD_PRINT(("%s : enable RPM\n", __FUNCTION__));
 	DHD_ART_WAKE_UNLOCK(&dhd->pub);
 	/* clear filter bssid after use */
-	bzero(&cfg->art_bssid, ETH_ALEN);
+	bzero(&dhd->pub.art_bssid, ETH_ALEN);
 #endif /* DHD_ART */
 exit:
 	return ret;
@@ -6077,7 +6084,14 @@ dhd_add_monitor_if(dhd_info_t *dhd)
 		return;
 	}
 
-	devname = "radiotap";
+#ifdef WONDERTAP
+	if (!(dhdp->op_mode & DHD_FLAG_MONITOR_MODE)) {
+		devname = "wondertap";
+	} else
+#endif /* WONDERTAP */
+	{
+		devname = "radiotap";
+	}
 
 #ifdef DHD_ART
 	RANDOM_BYTES(ea_addr.octet, ETHER_ADDR_LEN);

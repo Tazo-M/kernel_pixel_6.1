@@ -1,7 +1,7 @@
 /*
  * Linux cfg80211 driver
  *
- * Copyright (C) 2025, Broadcom.
+ * Copyright (C) 2026, Broadcom.
  *
  *      Unless you and Broadcom execute a separate written software license
  * agreement governing use of this software, this software is licensed to you
@@ -72,6 +72,7 @@
 #define WL_CFG_WBTEXT_BSSID_LIST_SYNC_LOCK(lock, flags)   (flags) = osl_spin_lock(lock)
 #define WL_CFG_WBTEXT_BSSID_LIST_SYNC_UNLOCK(lock, flags) osl_spin_unlock((lock), (flags))
 
+
 #include <wifi_stats.h>
 #include <wl_cfgp2p.h>
 #ifdef WL_NAN
@@ -127,7 +128,6 @@ struct wl_ibss;
 #define WL_AGGRESSIVE_ROAM
 #define SAE_OFFLD_BKPORT
 #endif
-
 #if defined(WL_6G_BAND) && !defined(WL_DISABLE_SOFTAP_6G)
 /* Unless exlicitly disabled, enable softap 6G when 6G band support is present */
 #define WL_SOFTAP_6G
@@ -723,6 +723,11 @@ do {									\
 #define WL_SD(x)
 #define INDOOR_DBG(x)
 
+#define WL_MAX_CSI_DATA_LEN			32768u
+#define WLC_E_CSI_STATUS_PARTIAL	1u
+#define WLC_E_CSI_STATUS_COMPLETE	2u
+
+#define MAX_ERESTARTSYS_RETRIES 10u
 #define WL_SCAN_RETRY_MAX   3
 #define WL_NUM_PMKIDS_MAX   MAXPMKID
 #define WL_SCAN_BUF_MAX     (1024 * 8)
@@ -1075,7 +1080,7 @@ enum wl_status {
 	WL_STATUS_CFG80211_CONNECT,
 	WL_STATUS_AUTHORIZED,
 	WL_STATUS_ROAMING,
-	WL_STATUS_CSA_ACTIVE
+	WL_STATUS_CSA_ACTIVE,
 };
 
 #ifdef WL_MLO
@@ -1275,7 +1280,7 @@ struct wl_event_q {
 	u32 id;			/* counter to track events */
 	wl_event_msg_t emsg;
 	u32 datalen;
-	s8 edata[1];
+	s8 edata[];
 };
 
 /* security information with currently associated ap */
@@ -1409,6 +1414,10 @@ typedef struct wl_mlo_config {
 	u8 max_mlo_links;
 	u8 default_multilink_val;
 	bool eht_softap;
+	u8 wifi7_num_links;
+	bool wifi7_links_enforce;
+	bool wifi7_disable;
+	bool retry_non_ml_conn;
 } wl_mlo_config_t;
 #endif /* WL_MLO */
 
@@ -1668,6 +1677,10 @@ struct parsed_ies {
 	u32 ext_rate_ie_len;
 	const bcm_tlv_t *ext_cap_ie;
 	u32 ext_cap_ie_len;
+	const bcm_tlv_t *eht_cap_ie;
+	u32 eht_cap_ie_len;
+
+
 };
 
 #ifdef WL_SDO
@@ -1816,6 +1829,10 @@ typedef struct wl_bssid_prune_evt_info wl_bssid_pruned_evt_info_t;
 #define WL_CFG_P2P_DISC_BIT 0x1u
 #define WL_CFG_NAN_DISC_BIT 0x2u
 #define WL_NANP2P_CONC_SUPPORT	(WL_CFG_P2P_DISC_BIT | WL_CFG_NAN_DISC_BIT)
+#define IS_WL_IF_P2P(type) ((type) == WL_IF_TYPE_P2P_DISC || \
+	(type) == WL_IF_TYPE_P2P_GO || (type) == WL_IF_TYPE_P2P_GC)
+#define IS_WL_IF_P2P_GRP(type) \
+	((type) == WL_IF_TYPE_P2P_GO || (type) == WL_IF_TYPE_P2P_GC)
 #endif /* WL_NAN2P */
 #endif /* WL_NAN */
 
@@ -1919,41 +1936,6 @@ typedef struct wl_loc_info {
 	uint32 cur_chspec;
 } wl_loc_info_t;
 
-typedef enum wl_sar_events {
-	HEAD_SAR_BACKOFF_DISABLE = -1,
-	HEAD_SAR_BACKOFF_ENABLE = 0,
-	GRIP_SAR_BACKOFF_DISABLE,
-	GRIP_SAR_BACKOFF_ENABLE,
-	NR_mmWave_SAR_BACKOFF_DISABLE,
-	NR_mmWave_SAR_BACKOFF_ENABLE,
-	NR_Sub6_SAR_BACKOFF_DISABLE,
-	NR_Sub6_SAR_BACKOFF_ENABLE,
-	NR_MMWAVE_NR_SUB6_SAR_BACKOFF_DISABLE,
-	NR_MMWAVE_NR_SUB6_SAR_BACKOFF_ENABLE,
-	MHS_SAR_BACKOFF_DISABLE,
-	MHS_SAR_BACKOFF_ENABLE,
-	SAR_BACKOFF_DISABLE_ALL,
-	SAR_BACKOFF_EVENT_MAX
-} wl_sar_events_t;
-
-#define SAR_MODE_DIS_ALL       0xff
-#define SAR_MODE_BIT_HEAD      0x01	/* bit 0 */
-#define SAR_MODE_BIT_GRIP      0x02	/* bit 1 */
-#define SAR_MODE_BIT_NR_MW     0x04	/* bit 2 */
-#define SAR_MODE_BIT_NR_S6     0x08	/* bit 3 */
-#define SAR_MODE_BIT_NR_MWS6   0x0C	/* bits 3:2 */
-#define SAR_MODE_BIT_MHS       0x40	/* bit 6 */
-
-#define MAX_NUM_CONTROL	2
-typedef struct wl_sar_ctl_tbl {
-	wl_sar_events_t sar_evt_id;
-	int num_ctls;
-	struct {
-		bool enab;
-		uint8 setval;
-	} sar_mode[MAX_NUM_CONTROL];
-} wl_sar_ctl_tbl_t;
-
 typedef enum
 {
 	SAR_DISABLE = 0,
@@ -1976,15 +1958,14 @@ typedef enum
 	SAR_HOTSPOT = 32		/* bit 5 */
 } sar_advance_modes;
 
-typedef enum wl_sar_sub6_bandinfo {
-	SAR_NR_SUB6_BANDINFO_DISABLE = -1,
-	SAR_NR_SUB6_BANDINFO_BAND2 = 2,
-	SAR_NR_SUB6_BANDINFO_BAND25 = 25,
-	SAR_NR_SUB6_BANDINFO_BAND41 = 41,
-	SAR_NR_SUB6_BANDINFO_BAND48 = 48,
-	SAR_NR_SUB6_BANDINFO_BAND66 = 66,
-	SAR_NR_SUB6_BANDINFO_BAND77 = 77
-} wl_sar_sub6_bandinfo_t;
+#if defined(WL_SAR_TX_POWER) && defined(WL_SAR_TX_POWER_CONFIG)
+#define SAR_CONFIG_SCENARIO_COUNT	100
+typedef struct wl_sar_config_info {
+	int8 scenario;
+	uint8 sar_tx_power_val;
+	int8 airplane_mode;
+} wl_sar_config_info_t;
+#endif /* WL_SAR_TX_POWER && WL_SAR_TX_POWER_CONFIG */
 
 /* Pre selected Power scenarios to be applied from BDF file */
 typedef enum {
@@ -1997,15 +1978,6 @@ typedef enum {
 	WIFI_POWER_SCENARIO_ON_BODY_CELL_ON = 4,
 	WIFI_POWER_SCENARIO_ON_BODY_BT = 5
 } wifi_power_scenario;
-
-#if defined(WL_SAR_TX_POWER) && defined(WL_SAR_TX_POWER_CONFIG)
-#define SAR_CONFIG_SCENARIO_COUNT	100
-typedef struct wl_sar_config_info {
-	int8 scenario;
-	uint8 sar_tx_power_val;
-	int8 airplane_mode;
-} wl_sar_config_info_t;
-#endif /* WL_SAR_TX_POWER && WL_SAR_TX_POWER_CONFIG */
 
 /* Log timestamp */
 #define LOG_TS(cfg, ts)	cfg->tsinfo.ts = OSL_LOCALTIME_NS();
@@ -2041,6 +2013,7 @@ typedef struct wlcfg_assoc_info {
 	bool auto_wpa_enabled;	/* auto_wpa enabled for multi AKM */
 	bool seamless_psk;	/* Multi-AKMs needing seamless PSK */
 	u32 multi_akm_auth;	/* AKM bit map */
+	bool p2p2_sae; /* P2P2 SAE case */
 } wlcfg_assoc_info_t;
 
 #define MAX_NUM_OF_ASSOCIATED_DEV       64
@@ -2141,9 +2114,12 @@ typedef enum cfg80211_feature_list {
 	CFG80211_FEAT_STA_AKM_SUITES_LGCY_1 = 10,
 	CFG80211_FEAT_RTT_6G_TARGET = 11,
 	CFG80211_FEAT_DUAL_STA = 12,
+	CFG80211_FEAT_LGCY_APF = 13,
+	CFG80211_FEAT_FW_ASSIST_MLIE = 14,
 	CFG80211_FEAT_LAST
 } cfg80211_feature_list_t;
 #define CFG80211_FEAT_MAX_LEN			ROUNDUP(CFG80211_FEAT_LAST, NBBY)/NBBY
+
 
 /* private data of cfg80211 interface */
 struct bcm_cfg80211 {
@@ -2338,7 +2314,6 @@ struct bcm_cfg80211 {
 #ifdef MFP
 	int mfp_mode;
 #endif /* MFP */
-#ifdef WES_SUPPORT
 #ifdef CUSTOMER_SCAN_TIMEOUT_SETTING
 	int custom_scan_channel_time;
 	int custom_scan_unassoc_time;
@@ -2346,7 +2321,6 @@ struct bcm_cfg80211 {
 	int custom_scan_home_time;
 	int custom_scan_home_away_time;
 #endif /* CUSTOMER_SCAN_TIMEOUT_SETTING */
-#endif /* WES_SUPPORT */
 	uint8 vif_count;	/* Virtual Interface count */
 #ifdef WBTEXT
 	struct list_head wbtext_bssid_list;
@@ -3712,6 +3686,7 @@ extern s32 wl_tdls_event_handler(struct bcm_cfg80211 *cfg, bcm_struct_cfgdev *cf
 	const wl_event_msg_t *e, void *data);
 #endif /* WLTDLS */
 
+
 #ifdef WL_NAN
 extern int wl_cfgvendor_send_nan_event(struct wiphy * wiphy,
 	struct net_device *dev, int event_id,
@@ -4045,6 +4020,8 @@ extern s32 wl_cfg80211_actframe_fillup_v2(struct bcm_cfg80211 *cfg, bcm_struct_c
 extern bool wl_cfg80211_get_rsdb_mode(struct bcm_cfg80211 *cfg);
 #ifdef WL_MLO
 extern s32 wl_cfg80211_get_mlo_link_status(struct bcm_cfg80211 *cfg, struct net_device *dev);
+struct net_info *
+wl_cfg80211_get_netinfo(struct bcm_cfg80211 *cfg, u8 ifidx, u8 bsscfgidx);
 #endif /* WL_MLO */
 extern s32 wl_cfg80211_ml_link_add(struct bcm_cfg80211 *cfg, struct wireless_dev *wdev,
 	const wl_event_msg_t *e, void *data);
@@ -4073,4 +4050,7 @@ extern s32 wl_cfg80211_init_chip_features(struct bcm_cfg80211 *cfg, u16 chip_id)
 extern void wl_cfg80211_deinit_chip_features(struct bcm_cfg80211 *cfg);
 extern bool wl_is_feature_supported(struct bcm_cfg80211 *cfg, u16 feature_bit);
 bool wl_cfg80211_is_dualsta_active(struct bcm_cfg80211 *cfg);
+long wl_cfg80211_wait_interruptible(struct bcm_cfg80211 *cfg, struct net_device *ndev,
+		bool (*validate_wake_condition_fn)(struct bcm_cfg80211 *cfg,
+		struct net_device *ndev), u32 wait_dur_ms);
 #endif /* _wl_cfg80211_h_ */
