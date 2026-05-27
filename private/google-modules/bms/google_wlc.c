@@ -3229,7 +3229,7 @@ static ssize_t authstart_store(struct device *dev,
 
 	/* put setting for authentication here */
 
-	return 0;
+	return count;
 }
 
 static DEVICE_ATTR_RW(authstart);
@@ -4985,8 +4985,12 @@ static void google_wlc_disable_work(struct work_struct *work)
 		if (charger->disable_state == WLC_NOT_DISABLED)
 			goto exit;
 		logbuffer_devlog(charger->log, charger->dev, "WLC not disabled");
-		if (charger->status == GOOGLE_WLC_STATUS_CLOAK)
+		if (charger->status == GOOGLE_WLC_STATUS_CLOAK) {
 			google_wlc_set_status(charger, GOOGLE_WLC_STATUS_CLOAK_EXITING);
+		} else if (charger->status == GOOGLE_WLC_STATUS_CLOAK_ENTERING) {
+			dev_info(charger->dev, "WLC enabled while in CLOAK_ENTERING. Sending EPT to recover.");
+			charger->chip->chip_send_ept(charger, EPT_RESTART_POWER_TRANSFER);
+		}
 		break;
 	case WLC_CLOAK_ONLY:
 		if (!google_wlc_is_present(charger)) {

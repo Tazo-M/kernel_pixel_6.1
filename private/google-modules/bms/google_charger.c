@@ -247,6 +247,9 @@ struct bd_data {
 	ktime_t bd_pretrigger_stats_last_update;
 	struct gbms_ce_tier_stats bd_resume_stats;
 	ktime_t bd_resume_stats_last_update;
+	struct gbms_ce_tier_stats bd_recharge_stats[RECHG_STATS_SIZE];
+	ktime_t bd_recharge_stats_last_update;
+	int bd_recharge_complete_count;
 
 	/* notify bd_event */
 	struct power_supply *bat_psy;
@@ -381,6 +384,9 @@ struct chg_drv {
 	/* charging policy */
 	struct gvotable_election *charging_policy_votable;
 	int charging_policy;
+	struct gbms_ce_tier_stats policy_longlife_recharge_stats[RECHG_STATS_SIZE];
+	ktime_t policy_longlife_recharge_stats_last_update;
+	int policy_longlife_recharge_complete_count;
 
 	int online;
 	int present;
@@ -539,6 +545,7 @@ static void chg_stats_init(struct gbms_ce_tier_stats *tier, int8_t idx)
 static void bd_dd_stats_init(struct chg_drv *chg_drv)
 {
 	ktime_t now = get_boot_sec();
+	int idx;
 
 	mutex_lock(&chg_drv->stats_lock);
 	/* Dock Defend */
@@ -550,6 +557,16 @@ static void bd_dd_stats_init(struct chg_drv *chg_drv)
 	/* Temp Defend resume */
 	chg_stats_init(&chg_drv->bd_state.bd_resume_stats, GBMS_STATS_BD_TI_TEMP_RESUME);
 	chg_drv->bd_state.bd_resume_stats_last_update = 0;
+	/* Temp Defend Recharge */
+	for (idx = 0; idx < RECHG_STATS_SIZE; idx++)
+		chg_stats_init(&chg_drv->bd_state.bd_recharge_stats[idx],
+			       GBMS_STATS_BD_TI_TEMP_RECHARGE);
+	chg_drv->bd_state.bd_recharge_complete_count = 0;
+	/* Policy Longlife Recharge */
+	for (idx = 0; idx < RECHG_STATS_SIZE; idx++)
+		chg_stats_init(&chg_drv->policy_longlife_recharge_stats[idx],
+			       GBMS_STATS_BD_TI_POLICY_LONGLIFE_RECHARGE);
+	chg_drv->policy_longlife_recharge_complete_count = 0;
 	mutex_unlock(&chg_drv->stats_lock);
 }
 
@@ -870,7 +887,7 @@ static int info_usb_state(union gbms_ce_adapter_details *ad,
 static int info_wlc_state(union gbms_ce_adapter_details *ad,
 			  struct power_supply *wlc_psy)
 {
-	int voltage_max, amperage_max;
+	int voltage_max, amperage_max, rc;
 
 	voltage_max = GPSY_GET_PROP(wlc_psy, POWER_SUPPLY_PROP_VOLTAGE_MAX);
 	amperage_max = GPSY_GET_PROP(wlc_psy, POWER_SUPPLY_PROP_CURRENT_MAX);
@@ -891,7 +908,7 @@ static int info_wlc_state(union gbms_ce_adapter_details *ad,
 	/* if data is not allowed, keep previous value */
 	if (voltage_max < 0 || amperage_max < 0) {
 		if (ad->ad_type == CHG_EV_ADAPTER_TYPE_UNKNOWN)
-			ad->ad_type = CHG_EV_ADAPTER_TYPE_WLC_UNKNOWN;
+			ad->ad_type = CHG_EV_ADAPTER_TYPE_WLC;
 		return -EINVAL;
 	}
 
@@ -899,15 +916,11 @@ static int info_wlc_state(union gbms_ce_adapter_details *ad,
 	if (ad->ad_voltage > voltage_max / 100000)
 		return 0;
 
-	ad->ad_type = GPSY_GET_PROP(wlc_psy, GBMS_PROP_ADAPTER_DETAILS);
-	if (ad->ad_type < 0) {
-		if (voltage_max >= WLC_EPP_THRESHOLD_UV)
-			ad->ad_type = CHG_EV_ADAPTER_TYPE_WLC_EPP;
-		else if (voltage_max >= WLC_BPP_THRESHOLD_UV)
-			ad->ad_type = CHG_EV_ADAPTER_TYPE_WLC_SPP;
-		else
-			ad->ad_type = CHG_EV_ADAPTER_TYPE_WLC;
-	}
+	rc = GPSY_GET_PROP(wlc_psy, GBMS_PROP_ADAPTER_DETAILS);
+	if (rc < 0)
+		ad->ad_type = CHG_EV_ADAPTER_TYPE_WLC;
+	else
+		ad->ad_type = rc;
 
 	UPDATE_ADAPTER_POWER(ad, voltage_max, amperage_max);
 
@@ -1119,11 +1132,16 @@ static int chg_work_is_charging_disabled(struct chg_drv *chg_drv, int capacity)
 {
 	const int upperbd = chg_drv->charge_stop_level;
 	const int lowerbd = chg_drv->charge_start_level;
+	const int lowerbd_was_reached = chg_drv->lowerbd_reached;
 	bool is_limit_fcc = false;
-	int disable_charging = 0;
+	int idx, disable_charging = 0;
 
 	if (!chg_is_custom_enabled(upperbd, lowerbd))
 		goto done;
+
+	/* bypass on disconnection */
+	if (!chg_drv->online && !chg_drv->present)
+		return disable_charging;
 
 	if (chg_drv->lowerbd_reached && upperbd <= capacity) {
 		pr_info("MSC_CHG lowerbd=%d, upperbd=%d, capacity=%d, lowerbd_reached=1->0, charging off\n",
@@ -1131,8 +1149,7 @@ static int chg_work_is_charging_disabled(struct chg_drv *chg_drv, int capacity)
 		disable_charging = 1;
 		chg_drv->lowerbd_reached = false;
 		/* ramp-up completion only matters if we are connected to power */
-		if (chg_drv->online || chg_drv->present)
-			chg_drv->first_ramp_done = true;
+		chg_drv->first_ramp_done = true;
 	} else if (!chg_drv->lowerbd_reached && lowerbd < capacity) {
 		pr_info("MSC_CHG lowerbd=%d, upperbd=%d, capacity=%d, charging off\n",
 			lowerbd, upperbd, capacity);
@@ -1144,6 +1161,19 @@ static int chg_work_is_charging_disabled(struct chg_drv *chg_drv, int capacity)
 	} else {
 		pr_info("MSC_CHG lowerbd=%d, upperbd=%d, capacity=%d, charging on\n",
 			lowerbd, upperbd, capacity);
+	}
+
+	if (chg_drv->charging_policy == CHARGING_POLICY_VOTE_LONGLIFE && chg_drv->first_ramp_done) {
+		idx = chg_drv->policy_longlife_recharge_complete_count;
+
+		if (chg_drv->lowerbd_reached && idx < RECHG_STATS_SIZE)
+			chg_stats_update(chg_drv, &chg_drv->policy_longlife_recharge_stats[idx],
+					 &chg_drv->policy_longlife_recharge_stats_last_update);
+		mutex_lock(&chg_drv->stats_lock);
+		if (chg_drv->policy_longlife_recharge_stats[idx % RECHG_STATS_SIZE].soc_in != -1 &&
+		    lowerbd_was_reached != chg_drv->lowerbd_reached && !chg_drv->lowerbd_reached)
+			chg_drv->policy_longlife_recharge_complete_count++;
+		mutex_unlock(&chg_drv->stats_lock);
 	}
 
 	/* slow down the charging speed when repeated charging in a certain range */
@@ -2060,7 +2090,8 @@ static int bd_update_stats(struct chg_drv *chg_drv, const ktime_t now, bool onli
 static int bd_recharge_logic(struct chg_drv *chg_drv, int val)
 {
 	struct bd_data *bd_state = &chg_drv->bd_state;
-	int lowerbd, upperbd;
+	const int lowerbd_was_reached = bd_state->lowerbd_reached;
+	int lowerbd, upperbd, idx;
 	int disable_charging = 0;
 	bool is_limit_fcc = false;
 
@@ -2108,6 +2139,20 @@ recharge_logic:
 	} else {
 		pr_info("MSC_BD lowerbd=%d, upperbd=%d, val=%d, charging on\n",
 			lowerbd, upperbd, val);
+	}
+
+	if (chg_drv->first_ramp_done) {
+		idx = chg_drv->bd_state.bd_recharge_complete_count;
+
+		if (bd_state->lowerbd_reached && idx < RECHG_STATS_SIZE)
+			chg_stats_update(chg_drv, &bd_state->bd_recharge_stats[idx],
+					 &bd_state->bd_recharge_stats_last_update);
+
+		mutex_lock(&chg_drv->stats_lock);
+		if (bd_state->bd_recharge_stats[idx % RECHG_STATS_SIZE].soc_in != -1 &&
+		    lowerbd_was_reached != bd_state->lowerbd_reached && !bd_state->lowerbd_reached)
+			bd_state->bd_recharge_complete_count++;
+		mutex_unlock(&chg_drv->stats_lock);
 	}
 
 	/* slow down the charging speed when repeated charging in a certain range */
@@ -4329,6 +4374,8 @@ charge_stats_show(struct device *dev, struct device_attribute *attr, char *buf)
 	struct gbms_ce_tier_stats *dd_stats = &chg_drv->dd_stats;
 	struct gbms_ce_tier_stats *bd_p_stats = &chg_drv->bd_state.bd_pretrigger_stats;
 	struct gbms_ce_tier_stats *bd_r_stats = &chg_drv->bd_state.bd_resume_stats;
+	struct gbms_ce_tier_stats *rechg_stats;
+	int idx, idx_cnt;
 	uint32_t time_sum;
 	ssize_t len = 0;
 
@@ -4341,6 +4388,20 @@ charge_stats_show(struct device *dev, struct device_attribute *attr, char *buf)
 		len += gbms_tier_stats_cstr(&buf[len], PAGE_SIZE, bd_p_stats, false);
 	if (chg_drv->bd_state.bd_resume_stats_last_update > 0)
 		len += gbms_tier_stats_cstr(&buf[len], PAGE_SIZE, bd_r_stats, false);
+	if (chg_drv->bd_state.bd_recharge_complete_count > 0) {
+		idx_cnt = min(chg_drv->bd_state.bd_recharge_complete_count, RECHG_STATS_SIZE);
+		for (idx = 0; idx < idx_cnt; idx++) {
+			rechg_stats = &chg_drv->bd_state.bd_recharge_stats[idx];
+			len += gbms_tier_stats_cstr(&buf[len], PAGE_SIZE, rechg_stats, false);
+		}
+	}
+	if (chg_drv->policy_longlife_recharge_complete_count > 0) {
+		idx_cnt = min(chg_drv->policy_longlife_recharge_complete_count, RECHG_STATS_SIZE);
+		for (idx = 0; idx < idx_cnt; idx++) {
+			rechg_stats = &chg_drv->policy_longlife_recharge_stats[idx];
+			len += gbms_tier_stats_cstr(&buf[len], PAGE_SIZE, rechg_stats, false);
+		}
+	}
 	len += scnprintf(&buf[len], PAGE_SIZE - len, "\nD:0x0,%#x,0x0,0x0,0x0,0x0,%#x\n",
 			 chg_drv->adapter_capabilities[ADAPTER_CAP_APDO],
 			 chg_drv->adapter_capabilities[ADAPTER_CAP_PDO]);

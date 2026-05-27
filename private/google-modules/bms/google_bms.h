@@ -173,8 +173,6 @@ static struct aact_limits_profiles aact_all_limits = {
 	}
 };
 
-#define WLC_BPP_THRESHOLD_UV	7000000
-#define WLC_EPP_THRESHOLD_UV	11000000
 
 #define FOREACH_CHG_EV_ADAPTER(S)		\
 	S(UNKNOWN), 	\
@@ -192,15 +190,15 @@ static struct aact_limits_profiles aact_all_limits = {
 	S(USB_HVDCP3),	\
 	S(FLOAT),	\
 	S(WLC),		\
-	S(WLC_EPP),	\
-	S(WLC_SPP),	\
-	S(GPP),		\
-	S(10W),		\
+	S(LEGACY_WLC_EPP),	\
+	S(LEGACY_WLC_SPP),	\
+	S(LEGACY_GPP),	\
+	S(LEGACY_10W),	\
 	S(L7),		\
 	S(DL),		\
 	S(WPC_EPP),	\
-	S(WPC_GPP),	\
-	S(WPC_10W),	\
+	S(LEGACY_WPC_GPP),	\
+	S(LEGACY_WPC_10W),	\
 	S(WPC_BPP),	\
 	S(WPC_L7),	\
 	S(EXT),	\
@@ -208,9 +206,9 @@ static struct aact_limits_profiles aact_all_limits = {
 	S(EXT2),	\
 	S(EXT_UNKNOWN), \
 	S(USB_UNKNOWN), \
-	S(WLC_UNKNOWN), \
-	S(WPC_MPP), \
-	S(WPC_MPP25), \
+	S(LEGACY_WLC_UNKNOWN),	\
+	S(WPC_MPP),	\
+	S(WPC_MPP25),	\
 
 #define CHG_EV_ADAPTER_STRING(s)	#s
 #define _CHG_EV_ADAPTER_PRIMITIVE_CAT(a, ...) a ## __VA_ARGS__
@@ -431,6 +429,7 @@ enum gbms_stats_tier_idx_t {
 	GBMS_STATS_TI_FULL_CHARGE = 100,
 	GBMS_STATS_TI_HIGH_SOC = 101,
 	GBMS_STATS_TI_EOC = 102,
+	GBMS_STATS_TI_FULL_RECHARGE = 103,
 
 	/* Defender TEMP or DWELL */
 	GBMS_STATS_BD_TI_OVERHEAT_TEMP = 110,
@@ -441,6 +440,8 @@ enum gbms_stats_tier_idx_t {
 	GBMS_STATS_BD_TI_TEMP_RESUME = 115,
 	GBMS_STATS_BD_TI_POLICY_LONGLIFE = 116,
 	GBMS_STATS_BD_TI_POLICY_FORCE_TO_FULL = 117,
+	GBMS_STATS_BD_TI_TEMP_RECHARGE = 118,
+	GBMS_STATS_BD_TI_POLICY_LONGLIFE_RECHARGE = 119,
 
 	GBMS_STATS_BD_TI_TRICKLE_CLEARED = 122,
 	GBMS_STATS_BD_TI_DOCK_CLEARED = 123,
@@ -477,6 +478,8 @@ struct batt_chg_health {
 
 #define CHG_HEALTH_REST_SOC(rest) (((rest)->always_on_soc != -1) ? \
 			(rest)->always_on_soc : (rest)->rest_soc)
+
+#define RECHG_STATS_SIZE 10
 
 /* reset on every charge session */
 struct gbms_charging_event {
@@ -526,6 +529,7 @@ struct gbms_charging_event {
 	struct gbms_ce_tier_stats policy_longlife_stats;
 	struct gbms_ce_tier_stats policy_force_full_stats;
 	struct gbms_ce_tier_stats eoc_charge_stats;
+	struct gbms_ce_tier_stats full_recharge_stats[RECHG_STATS_SIZE];
 };
 
 #define GBMS_CCCM_LIMITS_SET(profile, ti, vi) \

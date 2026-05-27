@@ -2125,8 +2125,8 @@ static void batt_force_fcr_update_charging_policy(struct batt_drv *batt_drv)
 
 static int batt_chg_vbat2tier(const int vbatt_idx)
 {
-	return vbatt_idx < GBMS_STATS_TIER_COUNT ?
-		vbatt_idx : GBMS_STATS_TIER_COUNT - 1;
+	/* Ensure it's at least 0, and at most TIER_COUNT - 1 */
+	return min(max(0, vbatt_idx), GBMS_STATS_TIER_COUNT - 1);
 }
 
 static int batt_ttx_estimate(ktime_t *res, struct batt_drv *batt_drv,
@@ -2261,6 +2261,10 @@ static void cev_stats_init(struct gbms_charging_event *ce_data,
 	gbms_tier_stats_init(&ce_data->policy_longlife_stats, GBMS_STATS_BD_TI_POLICY_LONGLIFE);
 	gbms_tier_stats_init(&ce_data->policy_force_full_stats, GBMS_STATS_BD_TI_POLICY_FORCE_TO_FULL);
 	gbms_tier_stats_init(&ce_data->eoc_charge_stats, GBMS_STATS_TI_EOC);
+
+	/* Initialize with -1 so the logger ignores entries until they are finalized at EOC */
+	for (i = 0; i < RECHG_STATS_SIZE; i++)
+		gbms_tier_stats_init(&ce_data->full_recharge_stats[i], -1);
 }
 
 static void batt_chg_stats_start(struct batt_drv *batt_drv)
@@ -2408,6 +2412,21 @@ static void batt_chg_stats_update(struct batt_drv *batt_drv, int temp_idx,
 			ce_data->eoc_charge_stats.vtier_idx = GBMS_STATS_TI_EOC;
 		}
 
+		/* Record recharge */
+		if (batt_drv->ssoc_state.sr_state != BATT_SMART_RECHG_TRIGGER &&
+		    batt_drv->ssoc_state.bd_trickle_cnt > 0 &&
+		    batt_drv->ssoc_state.bd_trickle_cnt <= RECHG_STATS_SIZE) {
+			const int stats_idx = batt_drv->ssoc_state.bd_trickle_cnt - 1;
+
+			/* Accumulate data only while the recharge is in progress */
+			if (batt_drv->ssoc_state.bd_trickle_eoc == false)
+				gbms_stats_update_tier(temp_idx, ibatt_ma, temp, elap, cc,
+						       &batt_drv->chg_state, msc_state, soc_in,
+						       &ce_data->full_recharge_stats[stats_idx]);
+			else
+				ce_data->full_recharge_stats[stats_idx].vtier_idx =
+								GBMS_STATS_TI_FULL_RECHARGE;
+		}
 	} else if (msc_state == MSC_HEALTH_PAUSE) {
 
 		/*
@@ -2900,6 +2919,15 @@ static int batt_chg_stats_cstr(char *buff, int size,
 		len += gbms_tier_stats_cstr(&buff[len], size - len,
 					    &ce_data->trickle_stats,
 					    verbose);
+
+	for (i = 0; i < RECHG_STATS_SIZE; i++) {
+		/* Only log entries that successfully reached EOC */
+		if (ce_data->full_recharge_stats[i].soc_in != -1 &&
+		    ce_data->full_recharge_stats[i].vtier_idx == GBMS_STATS_TI_FULL_RECHARGE)
+			len += gbms_tier_stats_cstr(&buff[len], size - len,
+						    &ce_data->full_recharge_stats[i],
+						    verbose);
+	}
 
 	return len;
 }
@@ -3603,13 +3631,13 @@ static bool batt_csi_check_ad_power(const union gbms_ce_adapter_details *ad)
 	case CHG_EV_ADAPTER_TYPE_USB_HVDCP3:
 		break;
 	case CHG_EV_ADAPTER_TYPE_WLC:
-	case CHG_EV_ADAPTER_TYPE_WLC_EPP:
-	case CHG_EV_ADAPTER_TYPE_WLC_SPP:
+	case CHG_EV_ADAPTER_TYPE_L7:
+	case CHG_EV_ADAPTER_TYPE_DL:
+	case CHG_EV_ADAPTER_TYPE_WPC_L7:
 	case CHG_EV_ADAPTER_TYPE_WPC_EPP:
 	case CHG_EV_ADAPTER_TYPE_WPC_BPP:
 	case CHG_EV_ADAPTER_TYPE_WPC_MPP:
 	case CHG_EV_ADAPTER_TYPE_WPC_MPP25:
-	case CHG_EV_ADAPTER_TYPE_WLC_UNKNOWN:
 		limit_uw = 7000000;
 		break;
 	case CHG_EV_ADAPTER_TYPE_EXT:
@@ -8169,6 +8197,9 @@ static ssize_t charge_details_show(struct device *dev,
 	const bool qual_valid = (batt_drv->ce_qual.last_update -
 				batt_drv->ce_qual.first_update) != 0;
 	int len = 0;
+
+	if (!batt_drv->init_complete)
+		return -EAGAIN;
 
 	mutex_lock(&batt_drv->stats_lock);
 
@@ -12822,8 +12853,13 @@ static void google_battery_temp_filter_work(struct work_struct *work)
 	}
 
 	if (ad->ad_type == CHG_EV_ADAPTER_TYPE_WLC ||
-	    ad->ad_type == CHG_EV_ADAPTER_TYPE_WLC_EPP ||
-	    ad->ad_type == CHG_EV_ADAPTER_TYPE_WLC_SPP)
+	    ad->ad_type == CHG_EV_ADAPTER_TYPE_L7 ||
+	    ad->ad_type == CHG_EV_ADAPTER_TYPE_DL ||
+	    ad->ad_type == CHG_EV_ADAPTER_TYPE_WPC_L7 ||
+	    ad->ad_type == CHG_EV_ADAPTER_TYPE_WPC_EPP ||
+	    ad->ad_type == CHG_EV_ADAPTER_TYPE_WPC_BPP ||
+	    ad->ad_type == CHG_EV_ADAPTER_TYPE_WPC_MPP ||
+	    ad->ad_type == CHG_EV_ADAPTER_TYPE_WPC_MPP25)
 		interval = temp_filter->fast_interval;
 
 	err = power_supply_get_property(batt_drv->fg_psy, POWER_SUPPLY_PROP_TEMP, &val);
@@ -13436,7 +13472,7 @@ static void gbatt_reset_curve(struct batt_drv *batt_drv, int ssoc_cap)
 	}
 
 	gbms_logbuffer_prlog(batt_drv->ssoc_log, LOGLEVEL_INFO, 0, LOGLEVEL_DEBUG,
-			     "reset curve at gdf=%d.%d cap=%d.%d type=%d\n",
+			     "reset curve at gdf=%d.%d cap=%d.%d type=%d",
 			     qnum_toint(gdf), qnum_fracdgt(gdf),
 			     qnum_toint(cap), qnum_fracdgt(cap),
 			     type);
