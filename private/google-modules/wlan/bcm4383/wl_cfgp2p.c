@@ -158,6 +158,7 @@ u32 wl_cfgp2p_vndr_ie_write_len(u32 datalen)
 	return data_offset + datalen;
 }
 
+
 bool wl_cfgp2p_is_p2p_action(void *frame, u32 frame_len)
 {
 	wifi_p2p_action_frame_t *act_frm;
