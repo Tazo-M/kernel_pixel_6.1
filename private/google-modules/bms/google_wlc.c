@@ -45,8 +45,9 @@ static void google_wlc_set_eds_icl(struct google_wlc_data *charger, bool enable)
 static bool google_wlc_eds_ready(struct google_wlc_data *charger);
 static int set_eds_state(struct google_wlc_data *charger, enum eds_state state);
 static void google_wlc_trigger_icl_ramp(struct google_wlc_data *charger, int delay);
-static int check_mpp25_capabilities(struct google_wlc_data *charger, bool log);
+static int check_mpp25_capabilities(struct google_wlc_data *charger);
 static int google_wlc_set_mode_gpio(struct google_wlc_data *charger, enum sys_op_mode mode);
+static int google_wlc_update_adapter_type(struct google_wlc_data *charger);
 
 /* Input buf should be len * 3 + 1, because: 2 hex character and then space and null at end */
 size_t google_wlc_hex_str(const u8 *data, size_t len, char *buf, size_t max_buf, bool msbfirst)
@@ -222,10 +223,16 @@ static int google_wlc_get_adapter_type(struct google_wlc_data *charger)
 	case RX_MODE_WPC_MPP_HPM:
 	case RX_MODE_WPC_MPP_LPM:
 	case RX_MODE_WPC_MPP_NPM:
-		if (check_mpp25_capabilities(charger, false) == 0)
+	case RX_MODE_MPP_CLOAK:
+		mutex_lock(&charger->stats_lock);
+		if (charger->chg_data.adapter_type == 0)
+			google_wlc_update_adapter_type(charger);
+
+		if (charger->chg_data.adapter_type == AD_TYPE_WPC_MPP25)
 			charger->ad_type = CHG_EV_ADAPTER_TYPE_WPC_MPP25;
 		else
 			charger->ad_type = CHG_EV_ADAPTER_TYPE_WPC_MPP;
+		mutex_unlock(&charger->stats_lock);
 		break;
 	default:
 		/* should not change charger->ad_type */
@@ -3695,8 +3702,18 @@ static ssize_t maxpower_show(struct device *dev,
 	struct google_wlc_data *charger = i2c_get_clientdata(client);
 	struct mode_cap_data *mode_cap = &charger->mpp25.mode_capabilities;
 	int max_power = 0;
+	int type = AD_TYPE_WLC;
 
-	if (mode_is_mpp(charger->mode)) {
+	mutex_lock(&charger->stats_lock);
+	if (charger->online == 0)
+		goto exit;
+
+	if (charger->chg_data.adapter_type > 0)
+		type = charger->chg_data.adapter_type;
+	else if (google_wlc_update_adapter_type(charger) == 0)
+		type = charger->chg_data.adapter_type;
+
+	if (type == AD_TYPE_WPC_MPP25) {
 		/* select max potential power */
 		if (mode_cap->cpm.pot_pwr >= MPP25_MIN_POTENTIAL_POWER &&
 		    mode_cap->cpm.pot_pwr > max_power)
@@ -3713,17 +3730,19 @@ static ssize_t maxpower_show(struct device *dev,
 			max_power = mode_cap->npm.pot_pwr;
 
 		/* no potential power info, select by mode */
-		if (max_power == 0) {
-			if (charger->chg_data.adapter_type == AD_TYPE_WPC_MPP25)
-				max_power = GOOGLE_WLC_MPP25_MAX_POWER;
-			else
-				max_power = GOOGLE_WLC_MPP_MAX_POWER;
-		}
-	} else if (charger->chg_data.adapter_type == AD_TYPE_WPC_EPP) {
+		if (max_power == 0)
+			max_power = GOOGLE_WLC_MPP25_MAX_POWER;
+	} else if (type == AD_TYPE_WPC_MPP) {
+		max_power = GOOGLE_WLC_MPP_MAX_POWER;
+	} else if (type == AD_TYPE_WPC_EPP || type == TXID_DD_TYPE || type == TXID_DD_TYPE2) {
+		/* This supported chipset does not have HPP capability */
 		max_power = GOOGLE_WLC_EPP_MAX_POWER;
 	} else { /* BPP, MPP_RESTRICTED */
 		max_power = GOOGLE_WLC_BPP_MAX_POWER;
 	}
+
+exit:
+	mutex_unlock(&charger->stats_lock);
 
 	return scnprintf(buf, PAGE_SIZE, "%d\n", max_power);
 }
@@ -5712,91 +5731,114 @@ static int wlc_stats_update_state(struct google_wlc_data *charger)
 	return 0;
 }
 
-static int check_mpp25_capabilities(struct google_wlc_data *charger, bool log)
+static int check_mpp25_capabilities(struct google_wlc_data *charger)
 {
 	struct mode_cap_data *mode_cap = &charger->mpp25.mode_capabilities;
 	char str[5][64] = {"Notsupp", "Notsupp", "Notsupp", "Notsupp", "Mode capability checking"};
 	int ret;
+	bool support = false;
 
 	ret = charger->chip->chip_get_mode_capabilities(charger, mode_cap);
 	if (ret)
 		return ret;
 
-	if (charger->mode == RX_MODE_WPC_MPP_CPM) {
-		if (mode_cap->cpm.pot_pwr < MPP25_MIN_POTENTIAL_POWER) {
-			scnprintf(str[4], sizeof(str[4]), "CPM Potential power too low: %d",
-				   mode_cap->cpm.pot_pwr);
-			ret = -EOPNOTSUPP;
-		} else {
+	if (charger->mode == RX_MODE_WPC_MPP_CPM || charger->mode == RX_MODE_MPP_CLOAK) {
+		if (mode_cap->cpm.pot_pwr >= MPP25_MIN_POTENTIAL_POWER) {
 			scnprintf(str[4], sizeof(str[4]), "CPM potential power OK: %d",
 				  mode_cap->cpm.pot_pwr);
+			support = true;
+		} else if (charger->mode == RX_MODE_WPC_MPP_CPM) {
+			scnprintf(str[4], sizeof(str[4]), "CPM Potential power too low: %d",
+				   mode_cap->cpm.pot_pwr);
 		}
-	} else if (charger->mode == RX_MODE_WPC_MPP_NPM) {
-		if (mode_cap->hpm.pot_pwr < MPP25_MIN_POTENTIAL_POWER) {
-			scnprintf(str[4], sizeof(str[4]), "HPM Potential power too low: %d",
-				  mode_cap->hpm.pot_pwr);
-			ret = -EOPNOTSUPP;
-		} else {
+	}
+	if (charger->mode == RX_MODE_WPC_MPP_NPM || charger->mode == RX_MODE_MPP_CLOAK) {
+		if (mode_cap->hpm.pot_pwr >= MPP25_MIN_POTENTIAL_POWER) {
 			scnprintf(str[4], sizeof(str[4]), "HPM potential power OK: %d",
 				  mode_cap->hpm.pot_pwr);
-		}
-	} else if (charger->mode != RX_MODE_WPC_MPP_HPM) {
-		ret = -EOPNOTSUPP;
-	}
-
-	if (log) {
-		dev_info(charger->dev, "MPP25: %s", str[4]);
-		if (mode_cap->cpm.supported)
-			scnprintf(str[0], sizeof(str[0]), "%d-%d mV, %d mW",
-				  mode_cap->cpm.min_volt, mode_cap->cpm.max_volt,
-				  mode_cap->cpm.pot_pwr);
-		if (mode_cap->lpm.supported)
-			scnprintf(str[1], sizeof(str[1]), "%d-%d mV, %d mW",
-				  mode_cap->lpm.min_volt, mode_cap->lpm.max_volt,
-				  mode_cap->lpm.pot_pwr);
-		if (mode_cap->npm.supported)
-			scnprintf(str[2], sizeof(str[2]), "%d-%d mV, %d mW",
-				  mode_cap->npm.min_volt, mode_cap->npm.max_volt,
-				  mode_cap->npm.pot_pwr);
-		if (mode_cap->hpm.supported)
-			scnprintf(str[3], sizeof(str[3]), "%d-%d mV, %d mW",
-				  mode_cap->hpm.min_volt, mode_cap->hpm.max_volt,
+			support = true;
+		} else if (charger->mode == RX_MODE_WPC_MPP_NPM) {
+			scnprintf(str[4], sizeof(str[4]), "HPM Potential power too low: %d",
 				  mode_cap->hpm.pot_pwr);
-		dev_info(charger->dev, "MPP25: CPM: %s LPM: %s NPM: %s HPM: %s",
-			 str[0], str[1], str[2], str[3]);
+		}
 	}
+	if (charger->mode == RX_MODE_WPC_MPP_HPM)
+		support = true;
+
+	if (!support)
+		ret = -EOPNOTSUPP;
+
+	dev_info(charger->dev, "MPP25: %s", str[4]);
+	if (mode_cap->cpm.supported)
+		scnprintf(str[0], sizeof(str[0]), "%d-%d mV, %d mW",
+			  mode_cap->cpm.min_volt, mode_cap->cpm.max_volt,
+			  mode_cap->cpm.pot_pwr);
+	if (mode_cap->lpm.supported)
+		scnprintf(str[1], sizeof(str[1]), "%d-%d mV, %d mW",
+			  mode_cap->lpm.min_volt, mode_cap->lpm.max_volt,
+			  mode_cap->lpm.pot_pwr);
+	if (mode_cap->npm.supported)
+		scnprintf(str[2], sizeof(str[2]), "%d-%d mV, %d mW",
+			  mode_cap->npm.min_volt, mode_cap->npm.max_volt,
+			  mode_cap->npm.pot_pwr);
+	if (mode_cap->hpm.supported)
+		scnprintf(str[3], sizeof(str[3]), "%d-%d mV, %d mW",
+			  mode_cap->hpm.min_volt, mode_cap->hpm.max_volt,
+			  mode_cap->hpm.pot_pwr);
+	dev_info(charger->dev, "MPP25: CPM: %s LPM: %s NPM: %s HPM: %s",
+		 str[0], str[1], str[2], str[3]);
 
 	return ret;
+}
+
+static int google_wlc_update_adapter_type(struct google_wlc_data *charger)
+{
+	u8 sys_mode, val = 0, type;
+	bool mpp25w = false;
+	int ret;
+
+	ret = charger->chip->chip_get_sys_mode(charger, &sys_mode);
+	if (ret != 0 || sys_mode <= 0)
+		return -ENODEV;
+
+	if (sys_mode == RX_MODE_WPC_MPP_HPM || check_mpp25_capabilities(charger) == 0)
+		mpp25w = true;
+
+	charger->chip->chip_get_tx_qi_ver(charger, &val);
+	mpp25w = mpp25w && val >= 0x22;
+
+	if (mode_is_epp(sys_mode) || charger->wait_for_dd)
+		charger->chg_data.adapter_type = AD_TYPE_WPC_EPP;
+	else if (sys_mode == RX_MODE_WPC_BPP)
+		charger->chg_data.adapter_type = AD_TYPE_WPC_BPP;
+	else if (mpp25w)
+		charger->chg_data.adapter_type = AD_TYPE_WPC_MPP25;
+	else if (mode_is_mpp(sys_mode) || sys_mode == RX_MODE_WPC_MPP_RESTRICTED ||
+					 sys_mode == RX_MODE_MPP_CLOAK)
+		charger->chg_data.adapter_type = AD_TYPE_WPC_MPP;
+	else
+		charger->chg_data.adapter_type = AD_TYPE_WLC;
+
+	if (charger->chg_data.adapter_type != AD_TYPE_WPC_BPP &&
+	    charger->chg_data.adapter_type != AD_TYPE_WPC_EPP)
+		return 0;
+
+	type = (charger->tx_id & TXID_TYPE_MASK) >> TXID_TYPE_SHIFT;
+
+	if (type == TXID_DD_TYPE || type == TXID_DD_TYPE2)
+		charger->chg_data.adapter_type = type;
+
+	return 0;
 }
 
 static void wlc_update_head_stats(struct google_wlc_data *charger)
 {
 	u32 vout_mv, iout_ma;
 	u32 wlc_freq = 0;
-	u8 sys_mode, val8 = 0;
-	bool mpp25w = false;
 	int ret;
 
-	ret = charger->chip->chip_get_sys_mode(charger, &sys_mode);
-	if (ret != 0 || sys_mode <= 0)
+	if (google_wlc_update_adapter_type(charger))
 		return;
-
-	if (sys_mode == RX_MODE_WPC_MPP_HPM || check_mpp25_capabilities(charger, true) == 0)
-		mpp25w = true;
-
-	charger->chip->chip_get_tx_qi_ver(charger, &val8);
-	mpp25w = mpp25w && val8 >= 0x22;
-
-	if (mode_is_epp(sys_mode))
-		charger->chg_data.adapter_type = AD_TYPE_WPC_EPP;
-	else if (sys_mode == RX_MODE_WPC_BPP)
-		charger->chg_data.adapter_type = AD_TYPE_WPC_BPP;
-	else if (mpp25w)
-		charger->chg_data.adapter_type = AD_TYPE_WPC_MPP25;
-	else if (mode_is_mpp(sys_mode) || sys_mode == RX_MODE_WPC_MPP_RESTRICTED)
-		charger->chg_data.adapter_type = AD_TYPE_WPC_MPP;
-	else
-		charger->chg_data.adapter_type = AD_TYPE_WLC;
 
 	ret = charger->chip->chip_get_opfreq(charger, &wlc_freq);
 	if (ret != 0)
@@ -5874,18 +5916,6 @@ static void wlc_update_soc_stats(struct google_wlc_data *charger,
 	soc_data->elapsed_time += interval_time;
 	soc_data->pout_sum += cur_pout * interval_time;
 	soc_data->last_update = now;
-}
-
-static void wlc_check_adapter_type(struct google_wlc_data *charger)
-{
-	u8 type = (charger->tx_id & TXID_TYPE_MASK) >> TXID_TYPE_SHIFT;
-
-	if (charger->chg_data.adapter_type != AD_TYPE_WPC_BPP &&
-	    charger->chg_data.adapter_type != AD_TYPE_WPC_EPP)
-		return;
-
-	if (type == TXID_DD_TYPE || type == TXID_DD_TYPE2)
-		charger->chg_data.adapter_type = type;
 }
 
 static int wlc_chg_data_head_dump(char *buff, int max_size,
@@ -5987,7 +6017,6 @@ static void google_wlc_charge_stats_hda_work(struct work_struct *work)
 		chg_data->start_time = 0;
 	}
 
-	wlc_check_adapter_type(charger);
 	wlc_stats_update_state(charger);
 
 	/* FIXME; vote for different Tx charger type */
@@ -6486,7 +6515,7 @@ static int check_mpp25_eligible(struct google_wlc_data *charger)
 	charger->mpp25.nego_pwr_ok = true;
 
 	if (!charger->wlc_dc_skip_pot_pwr && !charger->mpp25.pot_pwr_ok) {
-		ret = check_mpp25_capabilities(charger, true);
+		ret = check_mpp25_capabilities(charger);
 		if (ret)
 			return ret == -EAGAIN ? -EAGAIN : -EOPNOTSUPP;
 	}
