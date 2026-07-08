@@ -345,7 +345,8 @@ static void bms_usecase_free_node_locked(struct bms_usecase_data *bms_uc_data, s
 	if (free_state == BMS_USECASE_FREE_FROM_LIST || free_state == BMS_USECASE_FREE_ALL) {
 		klist_remove(&entry->list_node);
 
-		if (!_bms_usecase_meta_async_get(entry->value))
+		if (!_bms_usecase_meta_async_get(entry->value) &&
+			entry->status != BMS_USECASE_STATUS_ORPHAN)
 			bms_usecase_up(entry);
 	}
 
@@ -545,6 +546,12 @@ static void bms_usecase_process_work(struct work_struct *work)
 		mutex_lock(&bms_uc_data->queue_lock);
 		if (!_bms_usecase_meta_async_get(entry->value) &&
 		    entry->status == BMS_USECASE_STATUS_ORPHAN) {
+			/*
+			 * Explicitly reset the semaphore state for orphaned nodes.
+			 * The submitter was interrupted and left an unconsumed signal,
+			 * which must be cleared before the node returns to the pool.
+			 */
+			bms_usecase_reset_sem(entry);
 			bms_usecase_free_node_locked(bms_uc_data, entry, BMS_USECASE_FREE_ALL);
 		} else {
 			bms_usecase_free_node_locked(bms_uc_data, entry,
