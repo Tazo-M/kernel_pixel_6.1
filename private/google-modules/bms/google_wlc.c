@@ -298,17 +298,18 @@ static void google_wlc_uevent(struct google_wlc_data *charger, u8 id)
 	bool skip = false;
 
 	/*
-	 * skip on WLC_ON when eds not ready
-	 * and on repeated consecutive WLC_ON, WLC_OFF
+	 * allow first WLC_ON and skip on subsequent ones when eds not ready
+	 * and on repeated consecutive WLC_OFF
 	 */
 
-	if (id == UEVENT_WLC_OFF)
+	if (id == UEVENT_WLC_OFF) {
 		charger->eds_event = false;
-	else if (id == UEVENT_WLC_ON && !google_wlc_eds_ready(charger))
-		skip = true;
-
-	if (charger->last_charging_uevent == id)
-		skip = true;
+		if (charger->last_charging_uevent == id)
+			skip = true;
+	} else if (id == UEVENT_WLC_ON && charger->last_charging_uevent != UEVENT_WLC_OFF) {
+		if (charger->last_charging_uevent == id || !google_wlc_eds_ready(charger))
+			skip = true;
+	}
 
 	if (!skip) {
 		if (id == UEVENT_WLC_ON || id == UEVENT_WLC_OFF)
@@ -562,7 +563,20 @@ static void google_wlc_disable_mpp25(struct google_wlc_data *charger, bool stay)
 {
 	if (!google_wlc_is_present(charger))
 		return;
-	if (charger->pdata->has_wlc_dc && !stay) {
+
+	if (!charger->pdata->has_wlc_dc)
+		return;
+
+	if (stay && charger->dc_data.swc_en_state != SWC_ENABLED) {
+		dev_info(charger->dev, "MPP25: Re-enable SWC");
+		if (GPSY_SET_PROP(charger->wlc_dc_psy, GBMS_PROP_ENABLE_SWITCH_CAP, 1) != 0) {
+			stay = false;
+			dev_err(charger->dev, "MPP25: Failed to re-enable SWC");
+		} else {
+			charger->dc_data.swc_en_state = SWC_ENABLED;
+		}
+	}
+	if (!stay) {
 		if (!charger->dc_avail_votable)
 			charger->dc_avail_votable = gvotable_election_get_handle("DC_AVAIL");
 		if (charger->dc_avail_votable)
@@ -1831,6 +1845,7 @@ static int google_wlc_set_status(struct google_wlc_data *charger, enum google_wl
 
 		schedule_delayed_work(&charger->present_check_work,
 					   msecs_to_jiffies(GOOGLE_WLC_PRESENT_CHECK_INTERVAL_MS));
+		google_wlc_uevent(charger, UEVENT_WLC_ON);
 		if (!charger->usb_connected)
 			google_wlc_set_online(charger);
 		if (!charger->chg_mode_votable)
@@ -5418,6 +5433,7 @@ static void google_wlc_irq_handler(struct google_wlc_data *charger,
 		ret = charger->chip->chip_get_opfreq(charger, &val32);
 		if (charger->status == GOOGLE_WLC_STATUS_NOT_DETECTED) {
 			logbuffer_devlog(charger->log, charger->dev, "VRECT 0->1");
+			charger->last_charging_uevent = UEVENT_WLC_OFF;
 			google_wlc_set_status(charger, GOOGLE_WLC_STATUS_DETECTED);
 			if (ret == 0 && charger->last_opfreq < GOOGLE_WLC_OPFREQ_THRES &&
 			    val32 > GOOGLE_WLC_OPFREQ_THRES && charger->disconnect_count > 0) {

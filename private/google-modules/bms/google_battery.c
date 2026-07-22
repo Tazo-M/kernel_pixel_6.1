@@ -13041,15 +13041,14 @@ static int batt_update_hist_work(struct batt_drv *batt_drv)
 
 		if (batt_drv->blf_state == BATT_LFCOLLECT_COLLECT) {
 			ret = batt_history_data_work(batt_drv);
-			if (ret < 0) {
+			if (ret < 0)
 				pr_err("BHI: cannot prime history (%d)\n", ret);
-			} else {
-				mutex_lock(&batt_drv->chg_lock);
-				ret = batt_bhi_stats_update_all(batt_drv);
-				if (ret < 0)
-					pr_err("BHI: cannot init stats (%d)\n", ret);
-				mutex_unlock(&batt_drv->chg_lock);
-			}
+
+			mutex_lock(&batt_drv->chg_lock);
+			ret = batt_bhi_stats_update_all(batt_drv);
+			if (ret < 0)
+				pr_err("BHI: cannot init stats (%d)\n", ret);
+			mutex_unlock(&batt_drv->chg_lock);
 		}
 	}
 
@@ -13602,6 +13601,9 @@ static void gbatt_check_spoof_reason(struct batt_drv *batt_drv)
 
 	if (ssoc_state->spoof_start_soc != spoof_start_soc ||
 	    ssoc_state->spoof_end_soc != spoof_end_soc) {
+		if (ssoc_state->spoof_triggered)
+			gbatt_reset_curve(batt_drv, gbatt_get_capacity(batt_drv));
+
 		ssoc_state->spoof_reason = spoof_reason;
 		ssoc_state->spoof_start_soc = spoof_start_soc;
 		ssoc_state->spoof_end_soc = spoof_end_soc;
@@ -13622,7 +13624,7 @@ static void gbatt_clear_spoof_data(struct batt_ssoc_state *ssoc_state)
 #define DWELL_SPOOF_STEP_UP_MS			60000
 #define DWELL_SPOOF_MAX_GAP_PCT			10
 
-static void gbatt_dwell_step_soc(struct batt_drv *batt_drv)
+static void gbatt_dwell_step_soc(struct batt_drv *batt_drv, int target_soc)
 {
 	struct batt_ssoc_state *ssoc_state = &batt_drv->ssoc_state;
 	const int capacity = ssoc_get_capacity(ssoc_state);
@@ -13633,17 +13635,17 @@ static void gbatt_dwell_step_soc(struct batt_drv *batt_drv)
 	if (batt_drv->chg_state.f.chg_status != POWER_SUPPLY_STATUS_NOT_CHARGING)
 		return;
 
-	if (capacity == ssoc_state->spoof_start_soc)
+	if (capacity == target_soc)
 		return;
 
 	now = ktime_get_boottime();
 	if (ktime_ms_delta(now, ssoc_state->last_spoof_step_up) <= DWELL_SPOOF_STEP_UP_MS)
 		return;
 
-	if (capacity < ssoc_state->spoof_start_soc) {
+	if (capacity < target_soc) {
 		/* Always allow step-up to reach target/full */
 		next_soc = capacity + 1;
-	} else if (capacity > gdf) {
+	} else if (capacity > target_soc && capacity > gdf) {
 		/* Only step-down if we are still above the real battery level */
 		next_soc = capacity - 1;
 	}
@@ -13716,18 +13718,24 @@ static void gbatt_check_spoof_soc(struct batt_drv *batt_drv)
 	if (ssoc_state->spoof_reason == SPOOF_SOC_DWELL_DEFEND) {
 		const bool gap_ok = (ssoc_state->spoof_start_soc - gdf) <= DWELL_SPOOF_MAX_GAP_PCT;
 
-		/* Entry check */
+		/* Entry check & Step-down phase */
 		if (!ssoc_state->spoof_triggered && is_connect &&
-			ssoc_state->spoof_reason != SPOOF_SOC_NONE &&
-			(gdf >= ssoc_state->spoof_end_soc ||
-			 (ibatt > DWELL_SPOOF_IBATT_THRESHOLD_UA && gap_ok))) {
-			/* Entry: when Soc reachs spoof_start_soc (charge or self-discharge) */
-			if (capacity == ssoc_state->spoof_start_soc) {
-				ssoc_state->spoof_triggered = true;
-			} else {
-				gbatt_dwell_step_soc(batt_drv);
+			ssoc_state->spoof_reason != SPOOF_SOC_NONE) {
+			if (gdf >= ssoc_state->spoof_end_soc ||
+			    (ibatt > DWELL_SPOOF_IBATT_THRESHOLD_UA && gap_ok)) {
+				/* Entry: when Soc hit spoof_start_soc (charge or self-discharge) */
+				if (capacity == ssoc_state->spoof_start_soc) {
+					ssoc_state->spoof_triggered = true;
+				} else {
+					/* Step-up phase: smooth up towards spoof_start_soc */
+					gbatt_dwell_step_soc(batt_drv, ssoc_state->spoof_start_soc);
+				}
+			} else if (capacity > gdf && ibatt <= DWELL_SPOOF_IBATT_THRESHOLD_UA) {
+				/* Step-down phase: after exit condition, smooth down towards gdf */
+				gbatt_dwell_step_soc(batt_drv, gdf);
 			}
 		}
+
 		/* Exit check */
 		if (ssoc_state->spoof_triggered) {
 			const bool gap_exceeded =
@@ -13738,8 +13746,6 @@ static void gbatt_check_spoof_soc(struct batt_drv *batt_drv)
 			} else if ((gdf < ssoc_state->spoof_end_soc &&
 				   ibatt <= DWELL_SPOOF_IBATT_THRESHOLD_UA) || gap_exceeded) {
 				is_soc_curve_update = true;
-				/* Force UI to drop if we exit due to low battery */
-				ui_soc = capacity;
 			}
 		}
 	} else {

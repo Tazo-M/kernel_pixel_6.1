@@ -280,6 +280,9 @@ struct ttf_tier_stat {
 	ktime_t	avg_time;
 };
 
+#define GBMS_TIER_TEMP_MIN_DEFAULT 0x7FFF
+#define GBMS_TIER_TEMP_MAX_DEFAULT -0x8000
+
 struct gbms_ce_tier_stats {
 	int8_t		temp_idx;
 	int8_t		vtier_idx;
