@@ -49,6 +49,9 @@ static int check_mpp25_capabilities(struct google_wlc_data *charger);
 static int google_wlc_set_mode_gpio(struct google_wlc_data *charger, enum sys_op_mode mode);
 static int google_wlc_update_adapter_type(struct google_wlc_data *charger);
 
+static DEFINE_RATELIMIT_STATE(present_ratelimit, PRESENT_RATELIMIT_INTERVAL,
+			      PRESENT_RATELIMIT_BURST);
+
 /* Input buf should be len * 3 + 1, because: 2 hex character and then space and null at end */
 size_t google_wlc_hex_str(const u8 *data, size_t len, char *buf, size_t max_buf, bool msbfirst)
 {
@@ -298,17 +301,18 @@ static void google_wlc_uevent(struct google_wlc_data *charger, u8 id)
 	bool skip = false;
 
 	/*
-	 * skip on WLC_ON when eds not ready
-	 * and on repeated consecutive WLC_ON, WLC_OFF
+	 * allow first WLC_ON and skip on subsequent ones when eds not ready
+	 * and on repeated consecutive WLC_OFF
 	 */
 
-	if (id == UEVENT_WLC_OFF)
+	if (id == UEVENT_WLC_OFF) {
 		charger->eds_event = false;
-	else if (id == UEVENT_WLC_ON && !google_wlc_eds_ready(charger))
-		skip = true;
-
-	if (charger->last_charging_uevent == id)
-		skip = true;
+		if (charger->last_charging_uevent == id)
+			skip = true;
+	} else if (id == UEVENT_WLC_ON && charger->last_charging_uevent != UEVENT_WLC_OFF) {
+		if (charger->last_charging_uevent == id || !google_wlc_eds_ready(charger))
+			skip = true;
+	}
 
 	if (!skip) {
 		if (id == UEVENT_WLC_ON || id == UEVENT_WLC_OFF)
@@ -562,7 +566,20 @@ static void google_wlc_disable_mpp25(struct google_wlc_data *charger, bool stay)
 {
 	if (!google_wlc_is_present(charger))
 		return;
-	if (charger->pdata->has_wlc_dc && !stay) {
+
+	if (!charger->pdata->has_wlc_dc)
+		return;
+
+	if (stay && charger->dc_data.swc_en_state != SWC_ENABLED) {
+		dev_info(charger->dev, "MPP25: Re-enable SWC");
+		if (GPSY_SET_PROP(charger->wlc_dc_psy, GBMS_PROP_ENABLE_SWITCH_CAP, 1) != 0) {
+			stay = false;
+			dev_err(charger->dev, "MPP25: Failed to re-enable SWC");
+		} else {
+			charger->dc_data.swc_en_state = SWC_ENABLED;
+		}
+	}
+	if (!stay) {
 		if (!charger->dc_avail_votable)
 			charger->dc_avail_votable = gvotable_election_get_handle("DC_AVAIL");
 		if (charger->dc_avail_votable)
@@ -1773,6 +1790,8 @@ static int google_wlc_set_status(struct google_wlc_data *charger, enum google_wl
 				WLC_VOTER,
 				_bms_usecase_meta_async_set(GBMS_CHGR_MODE_WLC_RX, 1),
 				false);
+		ratelimit_state_init(&present_ratelimit, PRESENT_RATELIMIT_INTERVAL,
+				     PRESENT_RATELIMIT_BURST);
 
 		/* keep status as INHIBITED when we lose DCIN during inhibit */
 		if (charger->status == GOOGLE_WLC_STATUS_INHIBITED &&
@@ -1831,6 +1850,7 @@ static int google_wlc_set_status(struct google_wlc_data *charger, enum google_wl
 
 		schedule_delayed_work(&charger->present_check_work,
 					   msecs_to_jiffies(GOOGLE_WLC_PRESENT_CHECK_INTERVAL_MS));
+		google_wlc_uevent(charger, UEVENT_WLC_ON);
 		if (!charger->usb_connected)
 			google_wlc_set_online(charger);
 		if (!charger->chg_mode_votable)
@@ -2033,8 +2053,9 @@ static void google_wlc_present_check_work(struct work_struct *work)
 		}
 		goto exit;
 	}
-	dev_info(charger->dev, "present_check: online=%d mode=%s",
-		 charger->online, sys_op_mode_str[mode]);
+	if (__ratelimit(&present_ratelimit))
+		dev_info(charger->dev, "present_check: online=%d mode=%s", charger->online,
+			     sys_op_mode_str[mode]);
 	/* Continue to check present status */
 	mod_delayed_work(system_wq, &charger->present_check_work,
 			 msecs_to_jiffies(GOOGLE_WLC_PRESENT_CHECK_INTERVAL_MS));
@@ -5418,6 +5439,7 @@ static void google_wlc_irq_handler(struct google_wlc_data *charger,
 		ret = charger->chip->chip_get_opfreq(charger, &val32);
 		if (charger->status == GOOGLE_WLC_STATUS_NOT_DETECTED) {
 			logbuffer_devlog(charger->log, charger->dev, "VRECT 0->1");
+			charger->last_charging_uevent = UEVENT_WLC_OFF;
 			google_wlc_set_status(charger, GOOGLE_WLC_STATUS_DETECTED);
 			if (ret == 0 && charger->last_opfreq < GOOGLE_WLC_OPFREQ_THRES &&
 			    val32 > GOOGLE_WLC_OPFREQ_THRES && charger->disconnect_count > 0) {
@@ -6461,7 +6483,8 @@ static int check_mpp25_eligible(struct google_wlc_data *charger)
 	if (charger->mode == RX_MODE_AC_MISSING || charger->status != GOOGLE_WLC_STATUS_CHARGING ||
 	    charger->mode == RX_MODE_WPC_MPP_RESTRICTED || charger->mode == RX_MODE_WPC_MPP_NEGO ||
 	    charger->mode == RX_MODE_WPC_MPP_HPM || charger->mode == RX_MODE_MPP_CLOAK) {
-		dev_info(charger->dev, "MPP25: Charger still starting");
+		if (__ratelimit(&present_ratelimit))
+			dev_info(charger->dev, "MPP25: Charger still starting");
 		return -EAGAIN;
 	}
 	if (!mode_is_mpp(charger->mode)) {
