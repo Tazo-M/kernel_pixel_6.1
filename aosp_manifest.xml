@@ -8,7 +8,6 @@
     <linkfile dest=".clang-format" src=".clang-format"/>
     <linkfile dest="aosp" src="."/>
   </project>
-  <project path="common/gki" name="kernel/common" groups="partner"/>
   <project path="private/devices/google/common" name="kernel/devices/google/common" groups="partner">
     <linkfile dest="AGENTS.md" src="workspace/root.AGENTS.md"/>
     <linkfile dest="WORKSPACE" src="workspace/root.WORKSPACE"/>
