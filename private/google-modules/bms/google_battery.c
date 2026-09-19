@@ -623,6 +623,7 @@ struct batt_drv {
 
 	const char *fg_psy_name;
 	struct power_supply *fg_psy;
+	struct device_link *fg_link;
 	struct notifier_block fg_nb;
 
 	struct delayed_work init_work;
@@ -2497,6 +2498,18 @@ static void batt_chg_stats_update(struct batt_drv *batt_drv, int temp_idx,
 		tier = &ce_data->tier_stats[tier_idx];
 	}
 
+	if (batt_drv->vote_force_full_charge) {
+		gbms_stats_update_tier(temp_idx, ibatt_ma, temp, elap, cc,
+				       &batt_drv->chg_state, msc_state, soc_in,
+				       &ce_data->policy_force_full_stats);
+	}
+
+	if (batt_drv->charging_policy == CHARGING_POLICY_VOTE_LONGLIFE) {
+		gbms_stats_update_tier(temp_idx, ibatt_ma, temp, elap, cc,
+				       &batt_drv->chg_state, msc_state, soc_in,
+				       &ce_data->policy_longlife_stats);
+	}
+
 	/* --- Log tiers in PARALLEL that MUST NULL normal tiers below --- */
 
 	/* batt_drv->batt_health is protected with chg_lock, */
@@ -2508,17 +2521,7 @@ static void batt_chg_stats_update(struct batt_drv *batt_drv, int temp_idx,
 	}
 
 	/* custom charge levels (DWELL-DEFEND or RETAIL or LONGLIFE) */
-	if (batt_drv->vote_force_full_charge) {
-		gbms_stats_update_tier(temp_idx, ibatt_ma, temp, elap, cc,
-				       &batt_drv->chg_state, msc_state, soc_in,
-				       &ce_data->policy_force_full_stats);
-		tier = NULL;
-	} else if (batt_drv->charging_policy == CHARGING_POLICY_VOTE_LONGLIFE) {
-		gbms_stats_update_tier(temp_idx, ibatt_ma, temp, elap, cc,
-				       &batt_drv->chg_state, msc_state, soc_in,
-				       &ce_data->policy_longlife_stats);
-		tier = NULL;
-	} else if (batt_drv->chg_state.f.flags & GBMS_CS_FLAG_CCLVL) {
+	if (batt_drv->chg_state.f.flags & GBMS_CS_FLAG_CCLVL) {
 		const int dwell_state = batt_drv->dwell_state;
 
 		if (dwell_state == STATE_ACTIVE_1) {
@@ -14646,6 +14649,13 @@ static void google_battery_init_work(struct work_struct *work)
 		}
 
 		batt_drv->fg_psy = fg_psy;
+
+		if (fg_psy->dev.parent) {
+			batt_drv->fg_link = device_link_add(batt_drv->device, fg_psy->dev.parent,
+							    DL_FLAG_STATELESS);
+			if (!batt_drv->fg_link)
+				dev_err(batt_drv->device, "failed to add fg device link\n");
+		}
 	}
 
 	if (!batt_drv->batt_present) {
@@ -15314,6 +15324,9 @@ static int google_battery_remove(struct platform_device *pdev)
 		logbuffer_unregister(batt_drv->ttf_stats.ttf_log);
 	if (batt_drv->history)
 		gbms_storage_cleanup_device(batt_drv->history);
+
+	if (batt_drv->fg_link)
+		device_link_del(batt_drv->fg_link);
 
 	if (batt_drv->fg_psy)
 		power_supply_put(batt_drv->fg_psy);

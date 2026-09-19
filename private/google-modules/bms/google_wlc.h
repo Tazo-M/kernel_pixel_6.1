@@ -157,6 +157,9 @@
 #define GOOGLE_WLC_IOP_BPP_RAMP_DONE_CHECK_MS		(1 * 1000)
 #define GOOGLE_WLC_RAMP_DONE_ICL_MIN_UA			650000
 
+#define PRESENT_RATELIMIT_INTERVAL			(30 * 60 * HZ)
+#define PRESENT_RATELIMIT_BURST				20
+
 struct google_wlc_platform_data {
 	struct gpio_desc				*irq_gpio;
 	int						irq_int;
@@ -808,6 +811,7 @@ struct google_wlc_data {
 	bool					force_bpp;
 	bool					manual_force_bpp;
 	int					online_disable;
+	bool					online_disable_override;
 	bool					fwupdate_mode;
 	u32					addr_fw;
 	u16					addr;

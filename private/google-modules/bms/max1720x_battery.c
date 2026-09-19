@@ -6765,11 +6765,15 @@ static void max1720x_shutdown(struct i2c_client *client)
 	if (!chip)
 		return;
 
-	/* 1. Mask non-shared IRQ at GIC/GPIO (non-blocking) */
+	/* 1. Mask non-shared IRQ (non-blocking) to prevent IRQ storm during shutdown */
 	if (!chip->irq_shared && chip->primary->irq > 0)
 		disable_irq_nosync(chip->primary->irq);
 
-	/* 2. Set flag and wake up the sleeping thread */
+	/*
+	 * 2. Wake up the threaded IRQ handler if it is currently sleeping
+	 * in wait_event_timeout to avoid synchronize_irq() deadlock
+	 * during shutdown.
+	 */
 	chip->shutting_down = true;
 	wake_up(&chip->irq_wait);
 
@@ -6847,8 +6851,13 @@ static int max1720x_pm_suspend(struct device *dev)
 	dev_dbg(dev, "%s\n", __func__);
 
 	chip->resume_complete = false;
+
+	/* 1. Mask non-shared IRQ (non-blocking) to prevent IRQ storm during suspend */
+	if (!chip->irq_shared && chip->primary->irq > 0)
+		disable_irq_nosync(chip->primary->irq);
+
 	/*
-	 * Wake up the threaded IRQ handler if it is currently sleeping
+	 * 2. Wake up the threaded IRQ handler if it is currently sleeping
 	 * in wait_event_timeout to avoid synchronize_irq() deadlock
 	 * during suspend_device_irqs().
 	 */
@@ -6867,16 +6876,21 @@ static int max1720x_pm_resume(struct device *dev)
 	pm_runtime_get_sync(chip->dev);
 	dev_dbg(dev, "%s\n", __func__);
 
-	/* Restore shutting_down flag so that IRQ rate-limiting works on resume */
+	/* 1. Restore shutting_down flag so that IRQ rate-limiting works on resume */
 	chip->shutting_down = false;
 	chip->resume_complete = true;
+
+	/* 2. Unmask IRQ after I2C and driver are ready */
+	if (!chip->irq_shared && chip->primary->irq > 0)
+		enable_irq(chip->primary->irq);
+
 	pm_runtime_put_sync(chip->dev);
 	return 0;
 }
 #endif
 
 static const struct dev_pm_ops max1720x_pm_ops = {
-	SET_NOIRQ_SYSTEM_SLEEP_PM_OPS(max1720x_pm_suspend, max1720x_pm_resume)
+	SET_LATE_SYSTEM_SLEEP_PM_OPS(max1720x_pm_suspend, max1720x_pm_resume)
 };
 
 static struct i2c_driver max1720x_i2c_driver = {
