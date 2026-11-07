@@ -69,10 +69,14 @@
 #define SUFG_ADDR				8
 #define RSOC_ADDR				10
 #define AAWC_ADDR				12
+#define WLFW_ADDR				22
+#define QI22_ADDR				26
 #define RS_TAG_LENGTH				4
 #define SU_TAG_LENGTH				1
 #define RSOC_TAG_LENGTH				2
 #define AAWC_TAG_LENGTH				4
+#define WLFW_TAG_LENGTH				4
+#define QI22_TAG_LENGTH				4
 #define RS_TAG_OFFSET_ADDR			0
 #define RS_TAG_OFFSET_LENGTH			1
 #define RS_TAG_OFFSET_DATA			2
@@ -141,7 +145,7 @@ static int maxq_read_response_locked(struct max77759_maxq *maxq,
 
 	if (response[RESPONSE_OPCODE] != maxq->request_opcode) {
 		logbuffer_log(maxq->log,
-			      "OPCODE does not match request:%#x response:%#x",
+			      "OPCODE does not match request:%u response:%u",
 			      maxq->request_opcode, response[RESPONSE_OPCODE]);
 		return -EINVAL;
 	}
@@ -203,7 +207,7 @@ static int maxq_issue_opcode_command(struct max77759_maxq *maxq, u8 *request,
 	mutex_lock(&maxq->req_lock);
 	current_request = ++maxq->req_no;
 
-	logbuffer_log(maxq->log, "MAXQ REQ:current_req: %u opcode:%#x",
+	logbuffer_log(maxq->log, "MAXQ REQ:current_req: %u opcode:%u",
 		      current_request, maxq->request_opcode);
 	ret = regmap_bulk_write(maxq->regmap, MAXQ_AP_DATAOUT0, request,
 				request_length);
@@ -338,6 +342,12 @@ static int maxq_rs_read(struct max77759_maxq *maxq, gbms_tag_t tag, u8 *data)
 	} else if (tag == GBMS_TAG_AAWC) {
 		buff[RS_TAG_OFFSET_ADDR] = AAWC_ADDR;
 		len = AAWC_TAG_LENGTH;
+	} else if (tag == GBMS_TAG_WLFW) {
+		buff[RS_TAG_OFFSET_ADDR] = WLFW_ADDR;
+		len = WLFW_TAG_LENGTH;
+	} else if (tag == GBMS_TAG_QI22) {
+		buff[RS_TAG_OFFSET_ADDR] = QI22_ADDR;
+		len = QI22_TAG_LENGTH;
 	} else {
 		return -EINVAL;
 	}
@@ -373,6 +383,12 @@ static int maxq_rs_write(struct max77759_maxq *maxq, gbms_tag_t tag, u8 *data)
 	} else if (tag == GBMS_TAG_AAWC) {
 		buff[RS_TAG_OFFSET_ADDR] = AAWC_ADDR;
 		len = AAWC_TAG_LENGTH;
+	} else if (tag == GBMS_TAG_WLFW) {
+		buff[RS_TAG_OFFSET_ADDR] = WLFW_ADDR;
+		len = WLFW_TAG_LENGTH;
+	} else if (tag == GBMS_TAG_QI22) {
+		buff[RS_TAG_OFFSET_ADDR] = QI22_ADDR;
+		len = QI22_TAG_LENGTH;
 	} else {
 		return -EINVAL;
 	}
@@ -414,6 +430,16 @@ static int maxq_storage_read(gbms_tag_t tag, void *buff, size_t size,
 			return -EINVAL;
 		ret = maxq_rs_read(maxq, tag, buff);
 		break;
+	case GBMS_TAG_WLFW:
+		if (size && size > WLFW_TAG_LENGTH)
+			return -EINVAL;
+		ret = maxq_rs_read(maxq, tag, buff);
+		break;
+	case GBMS_TAG_QI22:
+		if (size && size > QI22_TAG_LENGTH)
+			return -EINVAL;
+		ret = maxq_rs_read(maxq, tag, buff);
+		break;
 	case GBMS_TAG_AAWC:
 		if (size && size > AAWC_TAG_LENGTH)
 			return -EINVAL;
@@ -452,6 +478,16 @@ static int maxq_storage_write(gbms_tag_t tag, const void *buff, size_t size,
 		break;
 	case GBMS_TAG_RSOC:
 		if (size && size > RSOC_TAG_LENGTH)
+			return -EINVAL;
+		ret = maxq_rs_write(maxq, tag, (void *)buff);
+		break;
+	case GBMS_TAG_WLFW:
+		if (size && size > WLFW_TAG_LENGTH)
+			return -EINVAL;
+		ret = maxq_rs_write(maxq, tag, (void *)buff);
+		break;
+	case GBMS_TAG_QI22:
+		if (size && size > QI22_TAG_LENGTH)
 			return -EINVAL;
 		ret = maxq_rs_write(maxq, tag, (void *)buff);
 		break;
@@ -529,7 +565,7 @@ int maxq_gpio_control_read(struct max77759_maxq *maxq, u8 *gpio)
 					OPCODE_GPIO_CONTROL_R_RES_LEN);
 	if (!ret)
 		*gpio = response[OPCODE_GPIO_CONTROL_R_RES_OFFSET];
-	logbuffer_log(maxq->log, "MAXQ GPIO:%#x (ret=%d)", *gpio, ret);
+	logbuffer_log(maxq->log, "MAXQ GPIO:%#x", *gpio);
 
 	return ret;
 }
