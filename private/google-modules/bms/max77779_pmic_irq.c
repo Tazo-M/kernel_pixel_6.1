@@ -252,6 +252,12 @@ static int max77779_pmic_irq_probe(struct platform_device *pdev)
 			return -EINVAL;
 		}
 		irq_set_chip_data(irq, info);
+
+		/* Formalize the nested thread and IRQ hierarchy */
+		irq_set_nested_thread(irq, true);
+		irq_set_parent(irq, info->irq);
+		irq_set_noprobe(irq);
+
 		irq_set_chip_and_handler(irq, &max77779_pmic_irq_chip,
 				handle_simple_irq);
 	}

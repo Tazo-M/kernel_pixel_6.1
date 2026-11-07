@@ -53,9 +53,13 @@ properties:
       mode.
     $ref: "types.yaml#/definitions/phandle"
 
-  google,fg-power-supply:
+  google,fg-psy:
     description: Power supply which corresponds to the fuel gauge. Will be used to read the battery
       percentage.
+    $ref: "types.yaml#/definitions/phandle"
+
+  google,fg-power-supply:
+    description: Deprecated, use google,fg-psy instead. Power supply which corresponds to the fuel gauge.
     $ref: "types.yaml#/definitions/phandle"
 
   google,bpp_fods:

@@ -2502,6 +2502,8 @@ void rvh_cpu_cgroup_online_pixel_mod(void *data, struct cgroup_subsys_state *css
 		vtg->group = VG_SYSTEM;
 	} else if (strcmp(name, "top-app") == 0) {
 		vtg->group = VG_TOPAPP;
+	} else if (strcmp(name, "high-perf-services") == 0) {
+		vtg->group = VG_HIGH_PERF_SERVICES;
 	} else if (strcmp(name, "foreground") == 0) {
 		vtg->group = VG_FOREGROUND;
 	} else if (strcmp(name, "camera-daemon") == 0) {

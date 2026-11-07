@@ -167,6 +167,7 @@ void blk_mq_in_flight_rw(struct request_queue *q, struct block_device *part,
 	inflight[0] = mi.inflight[0];
 	inflight[1] = mi.inflight[1];
 }
+EXPORT_SYMBOL_GPL(blk_mq_in_flight_rw);
 
 void blk_freeze_queue_start(struct request_queue *q)
 {
@@ -4761,15 +4762,18 @@ static bool blk_mq_elv_switch_none(struct list_head *head,
 {
 	struct blk_mq_qe_pair *qe;
 
-	if (!q->elevator)
-		return true;
-
 	qe = kmalloc(sizeof(*qe), GFP_NOIO | __GFP_NOWARN | __GFP_NORETRY);
 	if (!qe)
 		return false;
 
 	/* q->elevator needs protection from ->sysfs_lock */
 	mutex_lock(&q->sysfs_lock);
+
+	/* the check has to be done with holding sysfs_lock */
+	if (!q->elevator) {
+		kfree(qe);
+		goto unlock;
+	}
 
 	INIT_LIST_HEAD(&qe->node);
 	qe->q = q;
@@ -4785,6 +4789,7 @@ static bool blk_mq_elv_switch_none(struct list_head *head,
 	 */
 	__module_get(qe->type->elevator_owner);
 	elevator_switch(q, NULL);
+unlock:
 	mutex_unlock(&q->sysfs_lock);
 
 	return true;

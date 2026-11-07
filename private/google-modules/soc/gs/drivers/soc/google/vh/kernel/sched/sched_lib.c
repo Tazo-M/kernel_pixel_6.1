@@ -154,7 +154,7 @@ bool should_boost_at_fork(struct task_struct *p)
 	raw_spin_lock_irqsave(&boost_at_fork_task_name_lock, irqflags);
 	if (strlen(boost_at_fork_task_name) &&
 	    strstr(p->parent->comm, boost_at_fork_task_name) &&
-	    (group == VG_FOREGROUND || group == VG_TOPAPP))
+	    (group == VG_FOREGROUND || group == VG_TOPAPP || group == VG_HIGH_PERF_SERVICES))
 		boost = true;
 	raw_spin_unlock_irqrestore(&boost_at_fork_task_name_lock, irqflags);
 

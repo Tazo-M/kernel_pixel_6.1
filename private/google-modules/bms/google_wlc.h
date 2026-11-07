@@ -129,7 +129,7 @@
 #define MPP25_MAX_OUTPUT_VOLTAGE_MV			19000
 #define GOOGLE_WLC_MPP25_MAX_POWER			25000
 #define LIMIT_REASON_RETRY_TIME_MS			(5 * 1000)
-#define LIMIT_REASON_RETRY_COUNT			3
+#define LIMIT_REASON_TIMEOUT_S				10
 
 #define FWUPDATE_DATA_MINSIZE				8
 #define FWUPDATE_DATA_MAXSIZE				12
@@ -152,6 +152,7 @@
 #define TXID_DD_TYPE2					0xA0
 #define IOP_MFG_NUM_MAX					10
 #define INCOMPAT_COUNT					5
+#define IOP_SOC_MAX					90
 
 #define GOOGLE_WLC_IOP_BPP_RAMP_DONE_CHECK_NUM		20
 #define GOOGLE_WLC_IOP_BPP_RAMP_DONE_CHECK_MS		(1 * 1000)
@@ -159,6 +160,11 @@
 
 #define PRESENT_RATELIMIT_INTERVAL			(30 * 60 * HZ)
 #define PRESENT_RATELIMIT_BURST				20
+
+#define GOOGLE_WLC_READING_MAX_IOUT_MA			10000
+#define GOOGLE_WLC_READING_MAX_VOLT_MV			25000
+#define GOOGLE_WLC_READING_MAX_FREQ_KHZ			1000
+#define GOOGLE_WLC_READING_MAX_TEMP_C			1000
 
 struct google_wlc_platform_data {
 	struct gpio_desc				*irq_gpio;
@@ -593,6 +599,7 @@ enum compatibility_type {
 	COMPAT_MPP_RESTRICTED = 5,
 	COMPAT_MPP = 6,
 	COMPAT_MPP25 = 7,
+	COMPAT_MARGINAL = 126,
 	COMPAT_FORCED_BPP = 127,
 	COMPAT_NOT_SUPPORTED = -1,
 	COMPAT_LOWPOWER = -2,
@@ -785,7 +792,7 @@ struct google_wlc_data {
 	bool					mpp_initialized;
 	bool					mpp_restricted_set;
 	u8					limit_reason;
-	u8					limit_reason_retry_count;
+	ktime_t					limit_reason_target_time;
 	bool					wlc_dc_to_ramp;
 	u16					qi_id;
 	/* eds or auth related */
@@ -861,6 +868,7 @@ struct google_wlc_data {
 	u8					debug_cal_power;
 	int					ad_type;
 	int					vrect_count;
+	u16					reping_count;
 	ktime_t					last_vrect;
 	bool					mod_enable;
 	bool					wait_for_dd;
@@ -869,6 +877,8 @@ struct google_wlc_data {
 	bool					bpp_ramp_done_check;
 	u32					bpp_ramp_done_target;
 	bool					mode_ready;
+	bool					non_bpp;
+	bool					incompatible;
 };
 
 struct google_wlc_bits {

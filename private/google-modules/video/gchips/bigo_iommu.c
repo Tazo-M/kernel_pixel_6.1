@@ -43,7 +43,6 @@ static int check_mapped_list(struct bigo_core *core, struct bigo_inst *inst,
 	int found = -1;
 	struct bufinfo *binfo;
 
-	mutex_lock(&inst->lock);
 	list_for_each_entry(binfo, &inst->buffers, list) {
 		/*
 		 * TODO(vinaykalia@): Do we need to check for size,
@@ -55,7 +54,6 @@ static int check_mapped_list(struct bigo_core *core, struct bigo_inst *inst,
 			break;
 		}
 	}
-	mutex_unlock(&inst->lock);
 
 	return found;
 }
@@ -100,9 +98,7 @@ static int add_to_mapped_list(struct bigo_core *core, struct bigo_inst *inst,
 	binfo->size = mapping->size;
 	binfo->offset = mapping->offset;
 	mapping->iova = binfo->iova;
-	mutex_lock(&inst->lock);
 	list_add_tail(&binfo->list, &inst->buffers);
-	mutex_unlock(&inst->lock);
 	return rc;
 
 fail_map_attachment:
@@ -117,10 +113,17 @@ fail_buf_get:
 int bigo_map(struct bigo_core *core, struct bigo_inst *inst,
 	     struct bigo_ioc_mapping *mapping)
 {
-	if (!check_mapped_list(core, inst, mapping))
-		return 0;
+	int rc = 0;
 
-	return add_to_mapped_list(core, inst, mapping);
+	mutex_lock(&inst->lock);
+	if (!check_mapped_list(core, inst, mapping))
+		goto out;
+
+	rc = add_to_mapped_list(core, inst, mapping);
+out:
+	mutex_unlock(&inst->lock);
+
+	return rc;
 }
 
 int bigo_unmap(struct bigo_inst *inst, struct bigo_ioc_mapping *mapping)

@@ -96,7 +96,7 @@ struct btpower_platform_data {
 	const char *vreg_ipa;
 	bool vreg_ipa_configured;
 	struct file *reffilp_obs;
-	struct task_struct *reftask_obs;
+	struct pid *refpid_obs;
 	int hostwake_state;
 	unsigned int hostwake_count;
 

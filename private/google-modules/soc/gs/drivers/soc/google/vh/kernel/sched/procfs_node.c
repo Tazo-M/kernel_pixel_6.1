@@ -89,7 +89,7 @@ extern spinlock_t prefer_idle_task_name_lock;
 #define MAX_PROC_SIZE 128
 
 const char *GRP_NAME[VG_MAX] = {"sys", "ta", "fg", "cam", "cam_power", "bg", "sys_bg",
-				"nnapi", "rt", "dex2oat", "ota", "sf", "fg_wi"};
+				"nnapi", "rt", "dex2oat", "ota", "sf", "fg_wi", "hps"};
 unsigned int sched_group_tracker_rate_limit = 10;
 
 static const unsigned int SCHED_QOS_PROFILES[SCHED_QOS_MAX] = {
@@ -599,6 +599,7 @@ CREATE_VENDOR_GROUP_ATTRIBUTES(dex2oat, VG_DEX2OAT);
 CREATE_VENDOR_GROUP_ATTRIBUTES(ota, VG_OTA);
 CREATE_VENDOR_GROUP_ATTRIBUTES(sf, VG_SF);
 CREATE_VENDOR_GROUP_ATTRIBUTES(fg_wi, VG_FOREGROUND_WINDOW);
+CREATE_VENDOR_GROUP_ATTRIBUTES(high_perf_services, VG_HIGH_PERF_SERVICES);
 
 #if IS_ENABLED(CONFIG_USE_VENDOR_GROUP_UTIL)
 #if IS_ENABLED(CONFIG_USE_GROUP_THROTTLE)
@@ -1607,6 +1608,7 @@ SET_VENDOR_GROUP_STORE(dex2oat, VG_DEX2OAT);
 SET_VENDOR_GROUP_STORE(ota, VG_OTA);
 SET_VENDOR_GROUP_STORE(sf, VG_SF);
 SET_VENDOR_GROUP_STORE(fg_wi, VG_FOREGROUND_WINDOW);
+SET_VENDOR_GROUP_STORE(high_perf_services, VG_HIGH_PERF_SERVICES);
 
 // Create per-task attribute nodes
 PER_TASK_BOOL_ATTRIBUTE(prefer_idle);
@@ -3584,6 +3586,7 @@ static struct pentry entries[] = {
 	PROC_GROUP_ENTRIES(ota, VG_OTA),
 	PROC_GROUP_ENTRIES(sf, VG_SF),
 	PROC_GROUP_ENTRIES(fg_wi, VG_FOREGROUND_WINDOW),
+	PROC_GROUP_ENTRIES(high_perf_services, VG_HIGH_PERF_SERVICES),
 	// sched qos attributes
 	PROC_SCHED_QOS_ENTRY(boost_prio_set),
 	PROC_SCHED_QOS_ENTRY(boost_prio_clear),

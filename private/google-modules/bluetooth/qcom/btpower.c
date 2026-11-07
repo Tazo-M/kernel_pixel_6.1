@@ -22,6 +22,13 @@
 #include <linux/clk.h>
 #include <linux/uaccess.h>
 #include <linux/btpower.h>
+#include <linux/sched.h>
+#include <linux/pid.h>
+#include <linux/rcupdate.h>
+#include <linux/sched/signal.h>
+#include <linux/sched/task.h>
+#include <linux/signal.h>
+#include <linux/refcount.h>
 #include <linux/of_device.h>
 #include <soc/qcom/cmd-db.h>
 #include <soc/google/exynos-cpupm.h>
@@ -275,18 +282,49 @@ static void btpower_uart_transport_locked(struct btpower_platform_data *drvdata,
 	exynos_update_ip_idle_status(drvdata->uart_idle_index, !locked);
 }
 
+static inline struct task_struct *tryget_task_struct(struct task_struct *t)
+{
+	return refcount_inc_not_zero(&t->usage) ? t : NULL;
+}
+
+static struct task_struct *find_sigio_target(struct btpower_platform_data *drvdata)
+{
+	struct task_struct *g, *t;
+	struct task_struct *target = NULL;
+	struct pid *pid;
+
+	rcu_read_lock();
+	pid = drvdata->refpid_obs;
+	if (pid) {
+		g = pid_task(pid, PIDTYPE_TGID);
+		if (g) {
+			for_each_thread(g, t) {
+				if (!(t->flags & PF_EXITING) && !sigismember(&t->blocked, SIGIO)) {
+					target = tryget_task_struct(t);
+					if (target)
+						break;
+				}
+			}
+		}
+	}
+	rcu_read_unlock();
+
+	return target;
+}
+
 static irqreturn_t btpower_host_wake_isr(int irq, void *data)
 {
 	struct btpower_platform_data *drvdata = data;
 	int host_waking = gpio_get_value(drvdata->bt_gpio_host_wake);
 	struct kernel_siginfo siginfo;
 	int rc = 0;
+	struct task_struct *t;
 
 	drvdata->hostwake_count += host_waking;
 	LOGD(drvdata, "IRQ(%d -> %d) count(%u)", drvdata->hostwake_state,
 		host_waking, drvdata->hostwake_count);
 
-	if (drvdata->reftask_obs == NULL) {
+	if (drvdata->refpid_obs == NULL) {
 		LOGI(drvdata, "ignore IRQ(%d) count(%u)", host_waking,
 			drvdata->hostwake_count);
 		return IRQ_HANDLED;
@@ -316,14 +354,21 @@ static irqreturn_t btpower_host_wake_isr(int irq, void *data)
 	}
 
 	/* Sending signal to HAL layer */
-	memset(&siginfo, 0, sizeof(siginfo));
-	siginfo.si_signo = SIGIO;
-	siginfo.si_code = SI_QUEUE;
-	siginfo.si_int = drvdata->hostwake_state;
-	rc = send_sig_info(siginfo.si_signo, &siginfo, drvdata->reftask_obs);
-	if (rc < 0) {
-		LOGE(drvdata, "failed (%d) to send SIG to HAL(%d)", rc,
-			drvdata->reftask_obs->pid);
+	t = find_sigio_target(drvdata);
+	if (t) {
+		LOGD(drvdata, "sending SIG to HAL(%d)", t->pid);
+		memset(&siginfo, 0, sizeof(siginfo));
+		siginfo.si_signo = SIGIO;
+		siginfo.si_code = SI_QUEUE;
+		siginfo.si_int = drvdata->hostwake_state;
+		rc = send_sig_info(siginfo.si_signo, &siginfo, t);
+		if (rc < 0) {
+			LOGE(drvdata, "failed (%d) to send SIG to HAL(%d)", rc,
+				t->pid);
+		}
+		put_task_struct(t);
+	} else {
+		LOGD(drvdata, "Task already exited, ignoring IRQ");
 	}
 	return IRQ_HANDLED;
 }
@@ -1360,9 +1405,10 @@ static int btpower_release(struct inode *inode, struct file *filp)
 	/* delete the task if the caller is clossing the control node */
 	if (filp == drvdata->reffilp_obs) {
 		LOGD(drvdata, "OBS tid %d node released",
-			drvdata->reftask_obs->pid);
+			pid_nr(drvdata->refpid_obs));
 		drvdata->reffilp_obs = NULL;
-		drvdata->reftask_obs = NULL;
+		put_pid(drvdata->refpid_obs);
+		drvdata->refpid_obs = NULL;
 	}
 	return 0;
 }
@@ -1384,11 +1430,12 @@ static long btpower_ioctl(struct file *file, unsigned int cmd, unsigned long arg
 	switch (cmd) {
 	case BT_CMD_OBS_SIGNAL_TASK:
 		drvdata->reffilp_obs = file;
-		drvdata->reftask_obs = get_current();
+		put_pid(drvdata->refpid_obs);
+		drvdata->refpid_obs = get_task_pid(current, PIDTYPE_TGID);
 		drvdata->hostwake_state = -1;
 		drvdata->hostwake_count = 0;
-		LOGI(drvdata, "BT_CMD_OBS_SIGNAL_TASK tid %d filp %pK",
-			drvdata->reftask_obs->pid, file);
+		LOGI(drvdata, "BT_CMD_OBS_SIGNAL_TASK pid %d filp %pK",
+			pid_nr(drvdata->refpid_obs), file);
 		break;
 	case BT_CMD_OBS_VOTE_CLOCK:
 		if (!gpio_is_valid(drvdata->bt_gpio_dev_wake)) {

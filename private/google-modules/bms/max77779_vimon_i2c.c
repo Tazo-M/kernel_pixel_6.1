@@ -3,10 +3,27 @@
  * Copyright 2023 Google LLC
  */
 
+#include <linux/delay.h>
 #include <linux/i2c.h>
 #include <linux/regmap.h>
 
 #include "max77779_vimon.h"
+
+#define VIMON_I2C_LOCK_TIMEOUT_MS 50
+
+static int max77779_vimon_i2c_lock_timeout(struct i2c_adapter *adap,
+					   unsigned int timeout_ms)
+{
+	unsigned long timeout = jiffies + msecs_to_jiffies(timeout_ms);
+
+	do {
+		if (i2c_trylock_bus(adap, I2C_LOCK_SEGMENT))
+			return 0;
+		usleep_range(1000, 2000);
+	} while (time_before(jiffies, timeout));
+
+	return -EBUSY;
+}
 
 static const struct regmap_config max77779_vimon_regmap_cfg = {
 	.reg_bits = 8,
@@ -48,7 +65,14 @@ static int max77779_vimon_direct_i2c_read(struct max77779_vimon_data *data, u8 r
 	xfer[1].len = 2;
 	xfer[1].buf = (u8 *)val;
 
-	ret = i2c_transfer(i2c->adapter, xfer, 2);
+	ret = max77779_vimon_i2c_lock_timeout(i2c->adapter, VIMON_I2C_LOCK_TIMEOUT_MS);
+	if (ret < 0) {
+		dev_err(data->dev, "failed to acquire i2c adapter lock in direct read (timeout)\n");
+		return -EBUSY;
+	}
+
+	ret = __i2c_transfer(i2c->adapter, xfer, 2);
+	i2c_unlock_bus(i2c->adapter, I2C_LOCK_SEGMENT);
 	if (ret == 2)
 		return 0;
 
@@ -80,7 +104,14 @@ static int max77779_vimon_direct_i2c_write(struct max77779_vimon_data *data, u8 
 	xfer.len = 3;
 	xfer.buf = xfer_val;
 
-	ret = i2c_transfer(i2c->adapter, &xfer, 1);
+	ret = max77779_vimon_i2c_lock_timeout(i2c->adapter, VIMON_I2C_LOCK_TIMEOUT_MS);
+	if (ret < 0) {
+		dev_err(data->dev, "failed to acquire i2c adapter lock in direct write (timeout)\n");
+		return -EBUSY;
+	}
+
+	ret = __i2c_transfer(i2c->adapter, &xfer, 1);
+	i2c_unlock_bus(i2c->adapter, I2C_LOCK_SEGMENT);
 	if (ret == 1)
 		return 0;
 

@@ -25,8 +25,11 @@ static int cps4041_get_vout_set(struct google_wlc_data *chgr, u32 *mv)
 	int ret;
 
 	ret = chgr->chip->reg_read_adc(chgr, CPS4041_VOUT_SET_REG, &val);
-	if (ret == 0)
+	if (ret == 0) {
+		if (val > GOOGLE_WLC_READING_MAX_VOLT_MV)
+			return -EINVAL;
 		*mv = val;
+	}
 	return ret;
 }
 

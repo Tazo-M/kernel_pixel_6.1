@@ -48,6 +48,7 @@ static void google_wlc_trigger_icl_ramp(struct google_wlc_data *charger, int del
 static int check_mpp25_capabilities(struct google_wlc_data *charger);
 static int google_wlc_set_mode_gpio(struct google_wlc_data *charger, enum sys_op_mode mode);
 static int google_wlc_update_adapter_type(struct google_wlc_data *charger);
+static void google_wlc_update_compatibility(struct google_wlc_data *charger);
 
 static DEFINE_RATELIMIT_STATE(present_ratelimit, PRESENT_RATELIMIT_INTERVAL,
 			      PRESENT_RATELIMIT_BURST);
@@ -360,8 +361,9 @@ static void google_wlc_set_offline(struct google_wlc_data *charger)
 	logbuffer_devlog(charger->log, charger->dev, "Set offline");
 	if (charger->disconnect_count > 0)
 		charger->disconnect_count--;
-	logbuffer_devlog(charger->log, charger->dev, "Disconnect count=%d, total=%d",
-			 charger->disconnect_count, charger->disconnect_total_count);
+	logbuffer_devlog(charger->log, charger->dev, "Disconnect count=%d, total=%d, reping=%d",
+			 charger->disconnect_count, charger->disconnect_total_count,
+			 charger->reping_count);
 	charger->online = 0;
 	charger->online_at = 0;
 	charger->disconnect_count = 0;
@@ -780,12 +782,12 @@ static int google_wlc_adjust_negotiated_power(struct google_wlc_data *charger)
 	if (power < GOOGLE_WLC_MPP_MAX_POWER &&
 	    (val == POWER_LIMIT_NO_LIMIT || val == POWER_LIMIT_CAL_NOT_MET)) {
 		__pm_stay_awake(charger->limit_reason_ws);
+		charger->limit_reason_target_time = get_boot_sec() + LIMIT_REASON_TIMEOUT_S;
 		mod_delayed_work(system_wq, &charger->limit_reason_work,
 				 msecs_to_jiffies(LIMIT_REASON_RETRY_TIME_MS));
-		charger->limit_reason_retry_count = 1;
 	} else {
-		charger->limit_reason_retry_count = LIMIT_REASON_RETRY_COUNT;
-		cancel_delayed_work_sync(&charger->limit_reason_work);
+		charger->limit_reason_target_time = 0;
+		cancel_delayed_work(&charger->limit_reason_work);
 		__pm_relax(charger->limit_reason_ws);
 	}
 
@@ -801,8 +803,8 @@ static int google_wlc_adjust_negotiated_power(struct google_wlc_data *charger)
 		changed = true;
 	}
 
-	if (changed && charger->pdata->batt_psy)
-		power_supply_changed(charger->pdata->batt_psy);
+	if (changed)
+		google_wlc_update_compatibility(charger);
 
 	gvotable_cast_long_vote(charger->icl_ramp_target_votable, NEGO_VOTER,
 				power, skip ? false : true);
@@ -1089,8 +1091,11 @@ static int google_wlc_do_ramp(struct google_wlc_data *charger,
 				 charger->ramp_done_check_count);
 			charger->ramp_done_check_count += 1;
 			charger->bpp_ramp_done_target = google_icl_calculate_icl_target(charger, status);
-			if (charger->bpp_ramp_done_target > 0)
+			if (charger->bpp_ramp_done_target > 0) {
+				if (!charger->incompatible)
+					google_wlc_update_compatibility(charger);
 				return 0;
+			}
 			status->icl_next = status->icl_target;
 			return 0;
 		}
@@ -1667,7 +1672,7 @@ static void google_wlc_exit_charging(struct google_wlc_data *charger)
 	cancel_delayed_work_sync(&charger->icl_ramp_timeout_work);
 	cancel_delayed_work_sync(&charger->pla_ack_timeout_work);
 	cancel_delayed_work_sync(&charger->icl_stable_work);
-	cancel_delayed_work_sync(&charger->limit_reason_work);
+	cancel_delayed_work(&charger->limit_reason_work);
 	__pm_relax(charger->icl_ramp_ws);
 	__pm_relax(charger->icl_ramp_timeout_ws);
 	__pm_relax(charger->limit_reason_ws);
@@ -1762,7 +1767,7 @@ static int google_wlc_set_status(struct google_wlc_data *charger, enum google_wl
 		cancel_delayed_work_sync(&charger->pla_ack_timeout_work);
 		cancel_delayed_work_sync(&charger->set_iop_vout_work);
 		cancel_delayed_work_sync(&charger->icl_stable_work);
-		cancel_delayed_work_sync(&charger->limit_reason_work);
+		cancel_delayed_work(&charger->limit_reason_work);
 		if (charger->mpp25.state != MPP25_OFF)
 			google_wlc_exit_mpp25(charger);
 		memset(&charger->dc_data, 0, sizeof(struct wlc_dc_data));
@@ -1780,8 +1785,12 @@ static int google_wlc_set_status(struct google_wlc_data *charger, enum google_wl
 		charger->limit_reason = 0;
 		if (charger->disconnect_total_count < 0xFFFF)
 			charger->disconnect_total_count++;
+		if (charger->reping_count < 0xFFFF)
+			charger->reping_count++;
+		if (charger->reping_count > INCOMPAT_COUNT)
+			google_wlc_update_compatibility(charger);
 		charger->qi_id = 0;
-		charger->limit_reason_retry_count = 0;
+		charger->limit_reason_target_time = 0;
 		if (!charger->chg_mode_votable)
 			charger->chg_mode_votable =
 				gvotable_election_get_handle(GBMS_MODE_VOTABLE);
@@ -1806,6 +1815,7 @@ static int google_wlc_set_status(struct google_wlc_data *charger, enum google_wl
 			dev_info(charger->dev, "Schedule disconnect, status: %s",
 				 google_wlc_status_str[charger->status]);
 			__pm_stay_awake(charger->disconnect_ws);
+			pm_system_wakeup();
 			if (charger->wait_for_dd)
 				disconnect_debounce = GOOGLE_WLC_DISCONNECT_DEBOUNCE_MS * 2;
 			else
@@ -1817,6 +1827,7 @@ static int google_wlc_set_status(struct google_wlc_data *charger, enum google_wl
 		break;
 	case GOOGLE_WLC_STATUS_CLOAK_ENTERING:
 		__pm_stay_awake(charger->presence_ws);
+		pm_system_wakeup();
 		schedule_delayed_work(&charger->present_check_work,
 				      msecs_to_jiffies(GOOGLE_WLC_PRESENT_CHECK_INTERVAL_MS));
 		ret = charger->chip->chip_set_cloak_mode(charger, true,
@@ -1835,6 +1846,7 @@ static int google_wlc_set_status(struct google_wlc_data *charger, enum google_wl
 		charger->cloak_enter_reason = 0;
 		charger->chip->chip_set_cloak_mode(charger, false, 0);
 		__pm_stay_awake(charger->notifier_ws);
+		pm_system_wakeup();
 		schedule_delayed_work(&charger->psy_notifier_work, 0);
 		break;
 	case GOOGLE_WLC_STATUS_CLOAK:
@@ -1845,6 +1857,7 @@ static int google_wlc_set_status(struct google_wlc_data *charger, enum google_wl
 		break;
 	case GOOGLE_WLC_STATUS_DETECTED:
 		__pm_stay_awake(charger->presence_ws);
+		pm_system_wakeup();
 		cancel_delayed_work(&charger->disconnect_work);
 		__pm_relax(charger->disconnect_ws);
 
@@ -2102,19 +2115,23 @@ static void google_wlc_soc_work(struct work_struct *work)
 	int soc_raw = -1;
 
 	if (!charger->pdata->batt_psy) {
-		static struct power_supply *psy[2];
+		struct power_supply *psy;
 
-		charger->pdata->batt_psy = devm_power_supply_get_by_phandle(charger->dev,
-								     "google,fg-power-supply");
-		if (IS_ERR_OR_NULL(charger->pdata->batt_psy)) {
+		psy = devm_power_supply_get_by_phandle(charger->dev, "google,fg-psy");
+		if (IS_ERR_OR_NULL(psy))
+			psy = devm_power_supply_get_by_phandle(charger->dev,
+							       "google,fg-power-supply");
+		if (IS_ERR_OR_NULL(psy)) {
 			mod_delayed_work(system_wq, &charger->soc_work, msecs_to_jiffies(1000));
 			dev_info(charger->dev, "wait for fg\n");
 			return;
 		}
 
+		charger->pdata->batt_psy = psy;
 		dev_info(charger->dev, "Reading SOC from %s\n",
 			 charger->pdata->batt_psy->desc &&
-			 charger->pdata->batt_psy->desc->name ? psy[0]->desc->name : "<>");
+			 charger->pdata->batt_psy->desc->name ?
+			 charger->pdata->batt_psy->desc->name : "<>");
 	}
 
 	/* triggered from notifier_cb */
@@ -2174,6 +2191,7 @@ static int google_wlc_notifier_cb(struct notifier_block *nb,
 		charger->chgr_psy = psy;
 		cancel_delayed_work_sync(&charger->psy_notifier_work);
 		__pm_stay_awake(charger->notifier_ws);
+		pm_system_wakeup();
 		schedule_delayed_work(&charger->psy_notifier_work,
 					msecs_to_jiffies(GOOGLE_WLC_NOTIFIER_DELAY_MS));
 	} else if (batt_name && strcmp(psy->desc->name, batt_name) == 0) {
@@ -2232,6 +2250,9 @@ static void google_wlc_usecase_setup_cb(void *d, enum gsu_usecases from_uc,
 			 bms_usecase_to_str(from_uc), from_uc,
 			 bms_usecase_to_str(to_uc), to_uc);
 	mutex_lock(&charger->status_lock);
+	if (is_usecase_wlc_dc(to_uc) && !charger->wlc_dc_psy)
+		charger->wlc_dc_psy = power_supply_get_by_name("wlcin-mains");
+
 	if (usb_connected && !charger->usb_connected) {
 		if (charger->online && mode_is_mpp(charger->mode))
 			google_wlc_wait_for_cloak(charger, USB_CONN_VOTER, true);
@@ -2247,6 +2268,7 @@ static void google_wlc_usecase_setup_cb(void *d, enum gsu_usecases from_uc,
 			google_wlc_disable_mpp25(charger, false);
 		}
 		__pm_stay_awake(charger->notifier_ws);
+		pm_system_wakeup();
 		schedule_delayed_work(&charger->psy_notifier_work,
 				msecs_to_jiffies(GOOGLE_WLC_NOTIFIER_DELAY_MS));
 	}
@@ -3606,9 +3628,12 @@ static ssize_t fwupdate_data_store(struct device *dev,
 
 static DEVICE_ATTR_WO(fwupdate_data);
 
-/* call with stats_lock */
-static void wlc_stats_update_compatibility(struct google_wlc_data *charger)
+/* must be called with status_lock held */
+static void google_wlc_update_compatibility(struct google_wlc_data *charger)
 {
+	bool prev_incompatible = charger->incompatible;
+	int power_uw = CSI_POWER_UNKNOWN;
+
 	/*
 	 * report last value when offline
 	 * disconnect_total_count: clear after successful ramping for each mode
@@ -3631,21 +3656,29 @@ static void wlc_stats_update_compatibility(struct google_wlc_data *charger)
 
 	if (charger->iop_bpp || charger->mpp_restricted_set)
 		charger->compatibility = COMPAT_FORCED_BPP;
-	else if (charger->disconnect_total_count > INCOMPAT_COUNT ||
-		 charger->limit_reason == POWER_LIMIT_POSSIBLE_FO)
+	else if (charger->reping_count > INCOMPAT_COUNT)
 		charger->compatibility = COMPAT_NOT_SUPPORTED;
 	else if (charger->bpp_ramp_done_target)
 		charger->compatibility = COMPAT_LOWPOWER;
+	else if (charger->disconnect_total_count > INCOMPAT_COUNT)
+		charger->compatibility = COMPAT_MARGINAL;
+
+	charger->incompatible = charger->compatibility == COMPAT_FORCED_BPP ||
+				charger->compatibility == COMPAT_NOT_SUPPORTED ||
+				charger->compatibility == COMPAT_LOWPOWER;
+
+	/* misalign with FOD limit */
+	if (charger->limit_reason == POWER_LIMIT_POSSIBLE_FO && charger->nego_power <= 5000)
+		charger->incompatible = true;
+
+	/* trigger ui change */
+	if (charger->wlc_psy && charger->incompatible != prev_incompatible)
+		power_supply_changed(charger->wlc_psy);
 
 	if (!charger->csi_status_votable)
 		charger->csi_status_votable = gvotable_election_get_handle(VOTABLE_CSI_STATUS);
 	if (!charger->csi_status_votable)
 		return;
-
-	bool csi_low_power = charger->compatibility == COMPAT_FORCED_BPP ||
-			     charger->compatibility == COMPAT_NOT_SUPPORTED ||
-			     charger->compatibility == COMPAT_LOWPOWER;
-	int power_uw = CSI_POWER_UNKNOWN;
 
 	if (charger->compatibility == COMPAT_FORCED_BPP)
 		power_uw = 5000000;
@@ -3656,7 +3689,7 @@ static void wlc_stats_update_compatibility(struct google_wlc_data *charger)
 				    "CSI_STATUS_ADA_WLC_POWER",
 				    power_uw,
 				    CSI_STATUS_Adapter_Power,
-				    csi_low_power);
+				    charger->incompatible);
 }
 
 static ssize_t compatibility_show(struct device *dev,
@@ -3665,12 +3698,13 @@ static ssize_t compatibility_show(struct device *dev,
 {
 	struct i2c_client *client = to_i2c_client(dev);
 	struct google_wlc_data *charger = i2c_get_clientdata(client);
+	int compatibility;
 
-	mutex_lock(&charger->stats_lock);
-	wlc_stats_update_compatibility(charger);
-	mutex_unlock(&charger->stats_lock);
+	mutex_lock(&charger->status_lock);
+	compatibility = charger->compatibility;
+	mutex_unlock(&charger->status_lock);
 
-	return scnprintf(buf, PAGE_SIZE, "%d\n", charger->compatibility);
+	return scnprintf(buf, PAGE_SIZE, "%d\n", compatibility);
 }
 
 static DEVICE_ATTR_RO(compatibility);
@@ -5039,6 +5073,7 @@ static void google_wlc_disable_work(struct work_struct *work)
 	if (disable_vote != WLC_HARD_DISABLE && charger->disable_state == WLC_HARD_DISABLE) {
 		gpiod_set_value_cansleep(charger->pdata->inhibit_gpio, 0);
 		__pm_stay_awake(charger->notifier_ws);
+		pm_system_wakeup();
 		schedule_delayed_work(&charger->psy_notifier_work, 0);
 	}
 
@@ -5308,6 +5343,8 @@ static void google_wlc_mode_change_irq(struct google_wlc_data *charger)
 	case RX_MODE_WPC_EPP_NEGO:
 	case RX_MODE_WPC_EPP:
 	case RX_MODE_WPC_BPP:
+		if (mode != RX_MODE_WPC_BPP)
+			charger->non_bpp = true;
 		if (charger->eds_event)
 			google_wlc_uevent(charger, UEVENT_WLC_ON);
 		charger->chip->chip_write_fod(charger, mode);
@@ -5318,6 +5355,8 @@ static void google_wlc_mode_change_irq(struct google_wlc_data *charger)
 	case RX_MODE_WPC_MPP_CPM:
 	case RX_MODE_WPC_MPP_NPM:
 	case RX_MODE_WPC_MPP_LPM:
+		charger->non_bpp = true;
+
 		if (charger->eds_event)
 			google_wlc_uevent(charger, UEVENT_WLC_ON);
 		if (charger->mpp25.entering_npm && mode == RX_MODE_WPC_MPP_NPM) {
@@ -5410,6 +5449,12 @@ static void google_wlc_check_iop(struct google_wlc_data *charger)
 {
 	const ktime_t now = get_boot_sec();
 
+	if (charger->last_capacity < 0 || charger->last_capacity > IOP_SOC_MAX ||
+	    !charger->non_bpp) {
+		charger->vrect_count = 0;
+		return;
+	}
+
 	if ((now - charger->last_vrect) > (GOOGLE_WLC_IOP_FAIL_TIMEOUT_MS / 1000)) {
 		if (charger->vrect_count > 1)
 			logbuffer_devlog(charger->log, charger->dev, "Reset IOP count");
@@ -5484,6 +5529,11 @@ static void google_wlc_irq_handler(struct google_wlc_data *charger,
 	}
 	if (int_fields.stat_vout) {
 		charger->vout_ready = true;
+
+		ret = charger->chip->chip_get_sys_mode(charger, &mode_reg);
+		if (ret == 0 && mode_reg == RX_MODE_WPC_BPP)
+			charger->non_bpp = false;
+
 		if (mode_is_mpp(charger->mode)) {
 			u32 device_id, mfg_id, unique_id, kest;
 			u16 ptmc;
@@ -5508,6 +5558,8 @@ static void google_wlc_irq_handler(struct google_wlc_data *charger,
 			dev_info(charger->dev, "Project ID: 0x%02x, (dt: 0x%02x)\n",
 				 project_id, charger->pdata->project_id);
 		charger->vrect_count = 0;
+		charger->reping_count = 0;
+		google_wlc_update_compatibility(charger);
 	}
 	if (int_fields.operation_mode)
 		google_wlc_mode_change_irq(charger);
@@ -5735,7 +5787,7 @@ static int wlc_stats_init_capabilities(struct google_wlc_data *charger)
 	return ret ? -EIO : 0;
 }
 
-static int wlc_stats_update_state(struct google_wlc_data *charger)
+static int wlc_stats_update_state(struct google_wlc_data *charger, int compatibility)
 {
 	struct google_wlc_stats *chg_data = &charger->chg_data;
 	struct wlc_adapter_capabilities_1_fields *cap1 =
@@ -5764,8 +5816,7 @@ static int wlc_stats_update_state(struct google_wlc_data *charger)
 	if (cap4->mpp25_state != MPP25_ACTIVE)
 		cap4->mpp25_state = charger->mpp25.state;
 
-	wlc_stats_update_compatibility(charger);
-	cap4->compatibility = charger->compatibility;
+	cap4->compatibility = compatibility;
 
 	rs0->eds_error_count = charger->eds_error_count;
 	rs0->eds_total_count = charger->eds_total_count;
@@ -5877,26 +5928,29 @@ static int google_wlc_update_adapter_type(struct google_wlc_data *charger)
 
 static void wlc_update_head_stats(struct google_wlc_data *charger)
 {
-	u32 vout_mv, iout_ma;
-	u32 wlc_freq = 0;
+	u32 val;
 	int ret;
 
 	if (google_wlc_update_adapter_type(charger))
 		return;
 
-	ret = charger->chip->chip_get_opfreq(charger, &wlc_freq);
+	ret = charger->chip->chip_get_opfreq(charger, &val);
 	if (ret != 0)
-		wlc_freq = -1;
+		charger->chg_data.of_freq = -1;
+	else
+		charger->chg_data.of_freq = val;
 
-	charger->chg_data.of_freq = wlc_freq;
+	ret = charger->chip->chip_get_iout(charger, &val);
+	if (ret != 0)
+		charger->chg_data.cur_conf = -1;
+	else if (val > charger->chg_data.cur_conf)
+		charger->chg_data.cur_conf = val;
 
-	ret = charger->chip->chip_get_iout(charger, &iout_ma);
-	if (ret == 0 && iout_ma > charger->chg_data.cur_conf)
-		charger->chg_data.cur_conf = iout_ma;
-
-	ret = charger->chip->chip_get_vout_set(charger, &vout_mv);
-	if (ret == 0 && vout_mv > charger->chg_data.volt_conf)
-		charger->chg_data.volt_conf = vout_mv;
+	ret = charger->chip->chip_get_vout_set(charger, &val);
+	if (ret != 0)
+		charger->chg_data.volt_conf = -1;
+	else if (val > charger->chg_data.volt_conf)
+		charger->chg_data.volt_conf = val;
 }
 
 static void wlc_update_soc_stats(struct google_wlc_data *charger,
@@ -5904,51 +5958,68 @@ static void wlc_update_soc_stats(struct google_wlc_data *charger,
 {
 	const ktime_t now = get_boot_sec();
 	struct wlc_soc_data *soc_data;
-	u32 vrect_mv, iout_ma, cur_pout, vout_mv;
-	int ret, temp, interval_time = 0;
-	u32 wlc_freq = 0;
+	int vrect_mv, iout_ma, vout_mv, wlc_freq, temp;
+	u32 val, cur_pout;
+	int ret, interval_time = 0;
 	u8 sys_mode;
 
 	ret = charger->chip->chip_get_sys_mode(charger, &sys_mode);
 	if (ret != 0)
 		return;
 
-	ret = charger->chip->chip_get_opfreq(charger, &wlc_freq);
-	if (ret != 0)
+	ret = charger->chip->chip_get_opfreq(charger, &val);
+	if (ret == 0)
+		wlc_freq = val;
+	else
 		wlc_freq = -1;
 
-	ret = charger->chip->chip_get_temp(charger, &temp);
+	ret = charger->chip->chip_get_temp(charger, &val);
 	if (ret == 0)
-		temp = MILLIC_TO_DECIC(temp);
+		temp = MILLIC_TO_DECIC(val);
 	else
 		temp = -1;
 
-	ret = charger->chip->chip_get_vrect(charger, &vrect_mv);
-	if (ret != 0)
-		vrect_mv = 0;
+	ret = charger->chip->chip_get_vrect(charger, &val);
+	if (ret == 0)
+		vrect_mv = val;
+	else
+		vrect_mv = -1;
 
-	ret = charger->chip->chip_get_iout(charger, &iout_ma);
-	if (ret != 0)
-		iout_ma = 0;
+	ret = charger->chip->chip_get_iout(charger, &val);
+	if (ret == 0)
+		iout_ma = val;
+	else
+		iout_ma = -1;
 
-	ret = charger->chip->chip_get_vout_set(charger, &vout_mv);
-	if (ret != 0)
-		vout_mv = 0;
+	ret = charger->chip->chip_get_vout_set(charger, &val);
+	if (ret == 0)
+		vout_mv = val;
+	else
+		vout_mv = -1;
 
 	soc_data = &charger->chg_data.soc_data[cur_soc];
 
-	charger->chg_data.volt_conf = vout_mv > charger->chg_data.volt_conf ?
-				      vout_mv : charger->chg_data.volt_conf;
-	charger->chg_data.cur_conf = iout_ma > charger->chg_data.cur_conf ?
-				     iout_ma : charger->chg_data.cur_conf;
-	soc_data->vrect = vrect_mv > soc_data->vrect ? vrect_mv : soc_data->vrect;
-	soc_data->iout = iout_ma > soc_data->iout ? iout_ma : soc_data->iout;
+	if (vout_mv > charger->chg_data.volt_conf)
+		charger->chg_data.volt_conf = vout_mv;
+
+	if (iout_ma > charger->chg_data.cur_conf)
+		charger->chg_data.cur_conf = iout_ma;
+
+	if (vrect_mv > soc_data->vrect)
+		soc_data->vrect = vrect_mv;
+
+	if (iout_ma > soc_data->iout)
+		soc_data->iout = iout_ma;
+
 	soc_data->sys_mode = sys_mode;
 	soc_data->die_temp = temp;
 	soc_data->of_freq = wlc_freq;
 	soc_data->alignment = 100;
 
-	cur_pout = vrect_mv * iout_ma;
+	if (vrect_mv > 0 && iout_ma > 0)
+		cur_pout = vrect_mv * iout_ma;
+	else
+		cur_pout = 0;
 	if ((soc_data->pout_min == 0) || (soc_data->pout_min > charger->nego_power))
 		soc_data->pout_min = charger->nego_power;
 	if ((soc_data->pout_max == 0) || (soc_data->pout_max < charger->nego_power))
@@ -6038,6 +6109,12 @@ static void google_wlc_charge_stats_hda_work(struct work_struct *work)
 	const ktime_t now = get_boot_sec();
 	const ktime_t start_time = chg_data->start_time;
 	const ktime_t elap = now - chg_data->start_time;
+	int compatibility = 0;
+
+	mutex_lock(&charger->status_lock);
+	google_wlc_update_compatibility(charger);
+	compatibility = charger->compatibility;
+	mutex_unlock(&charger->status_lock);
 
 	mutex_lock(&charger->stats_lock);
 
@@ -6061,7 +6138,7 @@ static void google_wlc_charge_stats_hda_work(struct work_struct *work)
 		chg_data->start_time = 0;
 	}
 
-	wlc_stats_update_state(charger);
+	wlc_stats_update_state(charger, compatibility);
 
 	/* FIXME; vote for different Tx charger type */
 	/*
@@ -6341,27 +6418,37 @@ static void google_limit_reason_work(struct work_struct *work)
 {
 	struct google_wlc_data *charger = container_of(work,
 			struct google_wlc_data, limit_reason_work.work);
-	u8 limit_reason;
+	u8 limit_reason = 0;
 	int ret;
+	bool reschedule, retry;
+
+	mutex_lock(&charger->status_lock);
+	if (charger->status == GOOGLE_WLC_STATUS_NOT_DETECTED ||
+	    !charger->limit_reason_target_time) {
+		__pm_relax(charger->limit_reason_ws);
+		mutex_unlock(&charger->status_lock);
+		return;
+	}
 
 	dev_info(charger->dev, "limit reason retry work");
-
+	reschedule = charger->limit_reason_target_time > get_boot_sec();
 	ret = charger->chip->chip_get_limit_rsn(charger, &limit_reason);
-	if ((ret || limit_reason == 0) &&
-	    charger->limit_reason_retry_count < LIMIT_REASON_RETRY_COUNT) {
+	retry = (ret != 0 || limit_reason == POWER_LIMIT_NO_LIMIT ||
+		 limit_reason == POWER_LIMIT_CAL_NOT_MET);
+
+	if (reschedule && retry) {
 		schedule_delayed_work(&charger->limit_reason_work,
 				      msecs_to_jiffies(LIMIT_REASON_RETRY_TIME_MS));
-		charger->limit_reason_retry_count++;
 	} else {
 		if (ret == 0 && charger->limit_reason != limit_reason) {
-			charger->limit_reason = limit_reason;
-			if (charger->pdata->batt_psy)
-				power_supply_changed(charger->pdata->batt_psy);
 			dev_info(charger->dev, "limit reason updated to %u", limit_reason);
+			charger->limit_reason = limit_reason;
+			google_wlc_update_compatibility(charger);
 		}
-		charger->limit_reason_retry_count = LIMIT_REASON_RETRY_COUNT;
+		charger->limit_reason_target_time = 0;
 		__pm_relax(charger->limit_reason_ws);
 	}
+	mutex_unlock(&charger->status_lock);
 }
 
 static int google_wlc_get_property(struct power_supply *psy,
@@ -6396,6 +6483,7 @@ static int google_wlc_get_property(struct power_supply *psy,
 			    charger->status != GOOGLE_WLC_STATUS_DETECTED) {
 				dev_info(charger->dev, "Online but not detected\n");
 				__pm_stay_awake(charger->notifier_ws);
+				pm_system_wakeup();
 				schedule_delayed_work(&charger->psy_notifier_work, 0);
 			}
 		}
@@ -6428,7 +6516,12 @@ static int google_wlc_get_property(struct power_supply *psy,
 			val->intval = charger->pdata->wlc_dc_max_current;
 			break;
 		}
-		val->intval = MA_TO_UA(google_wlc_max_current_by_mode_ma(charger, charger->mode));
+		/* report a property change to initiate a valid battery intent */
+		if (charger->incompatible)
+			val->intval = 0;
+		else
+			val->intval = MA_TO_UA(google_wlc_max_current_by_mode_ma(charger,
+					       charger->mode));
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 		if (!google_wlc_is_present(charger)) {
@@ -6567,7 +6660,7 @@ static int check_mpp25_eligible(struct google_wlc_data *charger)
 	charger->mpp25.pot_pwr_ok = true;
 
 	if (!charger->wlc_dc_skip_pwr_limit_check && !charger->mpp25.power_limit_reason_ok) {
-		if (charger->limit_reason_retry_count < LIMIT_REASON_RETRY_COUNT)
+		if (charger->limit_reason_target_time > 0)
 			return -EAGAIN;
 
 		ret = charger->chip->chip_get_limit_rsn(charger, &val8);
@@ -6795,6 +6888,7 @@ static int google_wlc_set_property(struct power_supply *psy,
 			google_wlc_exit_mpp25(charger);
 			google_wlc_disable_mpp25(charger, false);
 			__pm_stay_awake(charger->notifier_ws);
+			pm_system_wakeup();
 			schedule_delayed_work(&charger->psy_notifier_work,
 				msecs_to_jiffies(GOOGLE_WLC_NOTIFIER_DELAY_MS));
 		}
@@ -7282,7 +7376,9 @@ static int google_wlc_parse_dt(struct device *dev,
 		dev_info(dev, "WCIN_INLIM_EN gpio: %d\n", desc_to_gpio(pdata->wcin_inlim_en_gpio));
 	}
 
-	pdata->batt_psy = devm_power_supply_get_by_phandle(dev, "google,fg-power-supply");
+	pdata->batt_psy = devm_power_supply_get_by_phandle(dev, "google,fg-psy");
+	if (IS_ERR_OR_NULL(pdata->batt_psy))
+		pdata->batt_psy = devm_power_supply_get_by_phandle(dev, "google,fg-power-supply");
 	if (IS_ERR_OR_NULL(pdata->batt_psy)) {
 		dev_info(dev, "unable to find fuel gauge psy\n");
 		pdata->batt_psy = NULL;
@@ -7666,8 +7762,11 @@ static int google_wlc_probe(struct i2c_client *client,
 	logbuffer_devlog(charger->log, charger->dev, "present check=%d",
 			present_check);
 
-	if (charger->pdata->batt_psy)
-		schedule_delayed_work(&charger->soc_work, 0);
+	/*
+	 * Always kick soc_work; fuel gauge/battery may probe after WLC,
+	 * and soc_work() handles phandle retry internally.
+	 */
+	schedule_delayed_work(&charger->soc_work, 0);
 
 	/*
 	 * Register notifier so we can detect changes on DC_IN

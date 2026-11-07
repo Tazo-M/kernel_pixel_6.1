@@ -644,7 +644,7 @@ static inline bool is_binder_task(struct task_struct *p)
 
 static inline bool should_auto_prefer_idle(struct task_struct *p, int group)
 {
-	if (group == VG_TOPAPP) {
+	if (group == VG_TOPAPP || group == VG_HIGH_PERF_SERVICES) {
 		/*
 		 * Binder Task
 		 */
@@ -689,7 +689,8 @@ static inline bool get_prefer_idle(struct task_struct *p)
 
 	// Always perfer idle for tasks with prefer_idle set explicitly.
 	// In auto_prefer_idle case, only allow high prio tasks of the prefer_idle group,
-	// or high prio task with wake_q_count value greater than 0 in top-app.
+	// or high prio task with wake_q_count value greater than 0 in top-app or
+	// high_perf_services.
 	if ((vp->sched_qos_user_defined_flag & BIT(SCHED_QOS_PREFER_IDLE_BIT) || vi->prefer_idle) &&
 	    vg[vp->group].qos_prefer_idle_enable)
 		return true;
