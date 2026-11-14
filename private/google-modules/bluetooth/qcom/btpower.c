@@ -289,23 +289,16 @@ static inline struct task_struct *tryget_task_struct(struct task_struct *t)
 
 static struct task_struct *find_sigio_target(struct btpower_platform_data *drvdata)
 {
-	struct task_struct *g, *t;
+	struct task_struct *t;
 	struct task_struct *target = NULL;
 	struct pid *pid;
 
 	rcu_read_lock();
-	pid = drvdata->refpid_obs;
+	pid = READ_ONCE(drvdata->refpid_obs);
 	if (pid) {
-		g = pid_task(pid, PIDTYPE_TGID);
-		if (g) {
-			for_each_thread(g, t) {
-				if (!(t->flags & PF_EXITING) && !sigismember(&t->blocked, SIGIO)) {
-					target = tryget_task_struct(t);
-					if (target)
-						break;
-				}
-			}
-		}
+		t = pid_task(pid, PIDTYPE_PID);
+		if (t && !(t->flags & PF_EXITING))
+			target = tryget_task_struct(t);
 	}
 	rcu_read_unlock();
 
@@ -324,7 +317,7 @@ static irqreturn_t btpower_host_wake_isr(int irq, void *data)
 	LOGD(drvdata, "IRQ(%d -> %d) count(%u)", drvdata->hostwake_state,
 		host_waking, drvdata->hostwake_count);
 
-	if (drvdata->refpid_obs == NULL) {
+	if (!READ_ONCE(drvdata->refpid_obs)) {
 		LOGI(drvdata, "ignore IRQ(%d) count(%u)", host_waking,
 			drvdata->hostwake_count);
 		return IRQ_HANDLED;
@@ -1404,11 +1397,15 @@ static int btpower_release(struct inode *inode, struct file *filp)
 
 	/* delete the task if the caller is clossing the control node */
 	if (filp == drvdata->reffilp_obs) {
+		struct pid *old_pid = xchg(&drvdata->refpid_obs, NULL);
+
 		LOGD(drvdata, "OBS tid %d node released",
-			pid_nr(drvdata->refpid_obs));
+			pid_nr(old_pid));
 		drvdata->reffilp_obs = NULL;
-		put_pid(drvdata->refpid_obs);
-		drvdata->refpid_obs = NULL;
+		if (old_pid) {
+			synchronize_rcu();
+			put_pid(old_pid);
+		}
 	}
 	return 0;
 }
@@ -1428,15 +1425,22 @@ static long btpower_ioctl(struct file *file, unsigned int cmd, unsigned long arg
 	}
 
 	switch (cmd) {
-	case BT_CMD_OBS_SIGNAL_TASK:
+	case BT_CMD_OBS_SIGNAL_TASK: {
+		struct pid *new_pid = get_task_pid(current, PIDTYPE_PID);
+		struct pid *old_pid;
+
 		drvdata->reffilp_obs = file;
-		put_pid(drvdata->refpid_obs);
-		drvdata->refpid_obs = get_task_pid(current, PIDTYPE_TGID);
 		drvdata->hostwake_state = -1;
 		drvdata->hostwake_count = 0;
-		LOGI(drvdata, "BT_CMD_OBS_SIGNAL_TASK pid %d filp %pK",
-			pid_nr(drvdata->refpid_obs), file);
+		old_pid = xchg(&drvdata->refpid_obs, new_pid);
+		LOGI(drvdata, "BT_CMD_OBS_SIGNAL_TASK tid %d filp %pK",
+			pid_nr(new_pid), file);
+		if (old_pid) {
+			synchronize_rcu();
+			put_pid(old_pid);
+		}
 		break;
+	}
 	case BT_CMD_OBS_VOTE_CLOCK:
 		if (!gpio_is_valid(drvdata->bt_gpio_dev_wake)) {
 			LOGW(drvdata, "BT_CMD_OBS_VOTE_CLOCK bt_dev_wake_n(%d) not configured",

@@ -1012,7 +1012,7 @@ struct cleancache_ops gcma_cleancache_ops = {
 	.invalidate_fs = gcma_cc_invalidate_fs,
 };
 
-int __init gcma_init(void)
+int __init gs_gcma_init(void)
 {
 	int err;
 
@@ -1031,6 +1031,6 @@ int __init gcma_init(void)
 	return 0;
 }
 
-module_init(gcma_init);
+module_init(gs_gcma_init);
 
 MODULE_LICENSE("GPL");

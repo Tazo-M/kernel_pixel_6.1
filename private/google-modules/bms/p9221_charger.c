@@ -2113,7 +2113,7 @@ static void p9221_stats_update_compatibility(struct p9221_charger_data *charger,
 	}
 
 	if (charger->disconnect_total_count > INCOMPAT_COUNT)
-		val = COMPAT_NOT_SUPPORTED;
+		val = COMPAT_MARGINAL;
 	else if (charger->force_bpp)
 		val = COMPAT_FORCED_BPP;
 

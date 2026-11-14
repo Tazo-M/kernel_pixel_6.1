@@ -3039,9 +3039,11 @@ update_charger:
 		}
 	} else {
 		int res;
+		int fv_uv = gvotable_get_current_int_vote(chg_drv->msc_fv_votable);
 
 		/* needs to disable_charging, will reschedule */
-		res = chg_update_charger(chg_drv, chg_drv->fv_uv, 0, chg_drv->topoff);
+		res = chg_update_charger(chg_drv, fv_uv > 0 ? fv_uv : chg_drv->fv_uv,
+					0, chg_drv->topoff);
 		if (res < 0 && res != -EAGAIN)
 			pr_err("MSC_CHG cannot update charger (%d)\n", res);
 

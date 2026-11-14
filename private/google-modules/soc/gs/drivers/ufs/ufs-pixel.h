@@ -223,9 +223,13 @@ struct pixel_crypto_ops {
 	int (*crypto_init)(struct ufs_hba *hba);
 };
 
+/* Pixel-specific UFS device quirks (stored in struct pixel_ufs::dev_quirks) */
+#define PIXEL_UFS_QUIRK_FORCE_WB_ALWAYS_ON	BIT(0)
+
 int pixel_init(struct ufs_hba *hba, struct device *pdev,
 	       const struct pixel_crypto_ops *crypto_ops);
 extern void pixel_exit(struct ufs_hba *hba);
+extern void pixel_fixup_dev_quirks(struct ufs_hba *hba);
 extern void pixel_ufs_record_hibern8(struct ufs_hba *hba, bool is_enter_h8);
 extern void pixel_print_cmd_log(struct ufs_hba *hba);
 
@@ -360,6 +364,7 @@ struct pixel_ufs {
 	/* enable WriteBooster based on given Group ID mode */
 	enum pixel_ufs_wb_gid set_gid;
 	bool need_wb_flush;
+	u32 dev_quirks;
 
 	/* power event tracing with kibble */
 	spinlock_t power_event_lock;

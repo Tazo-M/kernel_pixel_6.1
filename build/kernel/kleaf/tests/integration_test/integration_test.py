@@ -36,7 +36,10 @@ Example:
 """
 
 import argparse
+import dataclasses
 import hashlib
+import io
+import json
 import os
 import re
 import shlex
@@ -47,6 +50,7 @@ import pathlib
 import tempfile
 import textwrap
 import unittest
+import xml.dom.minidom
 from typing import Callable, Iterable
 
 from absl.testing import absltest
@@ -84,10 +88,94 @@ def load_arguments():
                         dest="include_abi_tests",
                         help="Include ABI Monitoring related tests." +
                         "NOTE: It requires a branch with ABI monitoring enabled.")
+    parser.add_argument("--mount-spec",
+                        type=_deserialize_mount_spec,
+                        help="""A JSON dictionary specifying bind mounts.
+
+                            If not set, some tests will re-run itself
+                            in an unshare-d namespace with the flag set.""",
+                        default=MountSpec())
+    parser.add_argument("--link-spec",
+                        type=_deserialize_link_spec,
+                        help="""A JSON dictionary specifying symlinks.
+
+                            If not set, some tests will re-run itself
+                            with the flag set.""",
+                        default=LinkSpec())
     return parser.parse_known_args()
 
 
 arguments = None
+
+
+def _require_absolute_path(p: str) -> pathlib.Path:
+    path = pathlib.Path(p)
+    if not path.is_absolute():
+        raise ValueError(f"{p} is not absolute")
+    return path
+
+
+MountSpec = dict[pathlib.Path, pathlib.Path]
+
+
+def _serialize_mount_spec(val: MountSpec):
+    return json.dumps({str(key): str(value) for key, value in val.items()})
+
+
+def _deserialize_mount_spec(s: str) -> MountSpec:
+    return {pathlib.Path(key): pathlib.Path(value)
+            for key, value in json.loads(s).items()}
+
+
+@dataclasses.dataclass
+class Link:
+    # Value in repo manifest. Relative against repo root.
+    dest: pathlib.Path
+
+    # Unlike the value in repo manifest, this is relative against repo root
+    # not project path.
+    src: pathlib.Path
+
+    @classmethod
+    def from_element(cls, element: xml.dom.minidom.Element,
+                     project_path: pathlib.Path) -> "Link":
+        return cls(dest=pathlib.Path(element.getAttribute("dest")),
+                   src=project_path / element.getAttribute("src"))
+
+
+LinkSpec = list[Link]
+
+
+def _serialize_link_spec(links: LinkSpec):
+    return json.dumps([{"dest": str(link.dest), "src": str(link.src)}
+                       for link in links])
+
+
+def _deserialize_link_spec(s: str) -> LinkSpec:
+    return [Link(dest=pathlib.Path(obj["dest"]), src=pathlib.Path(obj["src"]))
+            for obj in json.loads(s)]
+
+
+@dataclasses.dataclass
+class RepoProject:
+    # Project path
+    path: pathlib.Path
+
+    # List of symlinks to create
+    links: list[Link] = dataclasses.field(default_factory=list)
+
+    # List of groups
+    groups: list[str] = dataclasses.field(default_factory=list)
+
+    @classmethod
+    def from_element(cls, element: xml.dom.minidom.Element) -> "RepoProject":
+        path = pathlib.Path(
+                element.getAttribute("path") or element.getAttribute("name"))
+        project = cls(path=path)
+        for link_element in element.getElementsByTagName("linkfile"):
+            project.links.append(Link.from_element(link_element, path))
+        project.groups = re.split(r",| ", element.getAttribute("groups"))
+        return project
 
 
 class Exec(object):
@@ -98,6 +186,13 @@ class Exec(object):
         kwargs.setdefault("text", True)
         sys.stderr.write(f"+ {' '.join(args)}\n")
         subprocess.check_call(args, **kwargs)
+
+    @staticmethod
+    def call(args: list[str], **kwargs) -> None:
+        """Executes a shell command."""
+        kwargs.setdefault("text", True)
+        sys.stderr.write(f"+ {' '.join(args)}\n")
+        subprocess.call(args, **kwargs)
 
     @staticmethod
     def check_output(args: list[str], **kwargs) -> str:
@@ -267,6 +362,85 @@ class KleafIntegrationTestBase(unittest.TestCase):
     def _common(self) -> str:
         """Returns the common package."""
         return "common"
+
+    def _mount(self):
+        """Mount according to --mount-spec"""
+        for from_path, to_path in arguments.mount_spec.items():
+            to_path.mkdir(parents=True, exist_ok=True)
+            Exec.check_call([shutil.which("mount"), "--bind", "-o", "ro",
+                            str(from_path), str(to_path)])
+            self.addCleanup(Exec.call,
+                            [shutil.which("umount"), str(to_path)])
+
+    @classmethod
+    def _get_repo_manifest(cls) -> xml.dom.minidom.Document:
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--repo_manifest", type=_require_absolute_path)
+        known, _ = parser.parse_known_args(arguments.bazel_wrapper_args)
+        if known.repo_manifest:
+            with open(known.repo_manifest) as manifest_file:
+                return xml.dom.minidom.parse(manifest_file)
+
+        manifest_content = Exec.check_output(["repo", "manifest"])
+        return xml.dom.minidom.parseString(manifest_content)
+
+    @classmethod
+    def _get_projects(cls) -> list[RepoProject]:
+        manifest_element = cls._get_repo_manifest().documentElement
+        project_elements = manifest_element.getElementsByTagName("project")
+        return [RepoProject.from_element(element)
+                for element in project_elements]
+
+    def _get_project_mount_link_spec(self, kleaf_repo: pathlib.Path,
+                                     groups: list[str]) \
+        -> tuple[MountSpec, LinkSpec]:
+        """Returns MountSpec / LinkSpec for projects that matches any group.
+
+        Args:
+            groups: List of groups to match projects. Projects with the `groups`
+                attribute matching any of the given |groups| are included.
+                If empty, all projects are included.
+            kleaf_repo: The root of the mount point where projects will be
+                mounted below.
+        """
+
+        projects = self._get_projects()
+
+        relevant_projects = list[RepoProject]()
+        for project in projects:
+            if not groups or any(group in project.groups for group in groups):
+                relevant_projects.append(project)
+
+        real_kleaf_repo = pathlib.Path(".").resolve()
+        mount_spec = MountSpec()
+        link_spec = LinkSpec()
+        for project in relevant_projects:
+            mount_spec[real_kleaf_repo / project.path] = \
+                kleaf_repo / project.path
+            link_spec.extend(project.links)
+
+        return mount_spec, link_spec
+
+    def _unshare_mount_run(self, mount_spec: MountSpec, link_spec: list[Link]):
+        """Reruns the test in an unshare-d namespace with --mount-spec set."""
+        args = [shutil.which("unshare"), "--mount", "--map-root-user"]
+
+        # toybox unshare -R does not imply -U, so explicitly say so.
+        args.append("--user")
+
+        args.extend([shutil.which("bash"), "-c"])
+
+        test_args = [sys.executable, __file__]
+        test_args.extend(f"--bazel-arg={arg}" for arg in arguments.bazel_args)
+        test_args.extend(f"--bazel-wrapper-arg={arg}"
+                         for arg in arguments.bazel_wrapper_args)
+        test_args.append(f"--mount-spec={_serialize_mount_spec(mount_spec)}")
+        test_args.append(f"--link-spec={_serialize_link_spec(link_spec)}")
+        test_args.append(self.id().removeprefix("__main__."))
+        args.append(" ".join(shlex.quote(str(test_arg))
+                             for test_arg in test_args))
+
+        Exec.check_call(args)
 
 
 # NOTE: It requires a branch with ABI monitoring enabled.
@@ -646,9 +820,10 @@ class ScmversionIntegrationTest(KleafIntegrationTestBase):
                            lambda x: re.search(extraversion_pattern, x),
                            ["EXTRAVERSION ="])
 
-    def _get_vmlinux_scmversion(self):
+    def _get_vmlinux_scmversion(self, workspace_root=pathlib.Path(".")):
         strings_output = Exec.check_output([
-            self.strings, f"bazel-bin/{self._common()}/kernel_aarch64/vmlinux"
+            self.strings,
+            str(workspace_root / f"bazel-bin/{self._common()}/kernel_aarch64/vmlinux")
         ])
         ret = []
         for line in strings_output.splitlines():
@@ -760,6 +935,59 @@ class ScmversionIntegrationTest(KleafIntegrationTestBase):
         scmversion_pat = re.compile(
             r"^-android99-56(-[0-9]{5,})?-g[0-9a-f]{12,40}(-dirty)?-ab123456$")
         for scmversion in self._get_vmlinux_scmversion():
+            self.assertRegexpMatches(scmversion, scmversion_pat)
+
+    def test_stamp_repo_root_is_not_workspace_root(self):
+        """Tests that --config=stamp works when repo root is not Bazel workspace root."""
+
+        self._setup_mainline()
+
+        real_workspace_root = pathlib.Path(".").resolve()
+        repo_root = (pathlib.Path(__file__).resolve().parent /
+                              "fake_repo_root")
+        workspace_root = repo_root / "fake_workspace_root"
+
+        if not arguments.mount_spec:
+            mount_spec = {
+                real_workspace_root : workspace_root
+            }
+
+            self._unshare_mount_run(mount_spec=mount_spec, link_spec=LinkSpec())
+            return
+
+        self._mount()
+
+        manifest = self._get_repo_manifest()
+        for project in manifest.documentElement.getElementsByTagName("project"):
+            path = project.getAttribute("path") or project.getAttribute("name")
+            project.setAttribute(
+                "path", str(pathlib.Path("fake_workspace_root") / path))
+
+        new_manifest_temp_file = tempfile.NamedTemporaryFile(
+            mode="w+", delete=False)
+        new_manifest = pathlib.Path(new_manifest_temp_file.name)
+        self.addCleanup(new_manifest.unlink)
+
+        with new_manifest_temp_file as file_handle:
+            manifest.writexml(file_handle)
+
+        # KI: For this build, git commands on certain projects (e.g.
+        # prebuilts/ndk-r26, prebuilts/clang) are slow because it needs to
+        # refresh index.
+        self._check_call(
+            "build",
+            _FASTEST + [
+                "--config=stamp",
+                f"--repo_manifest={repo_root}:{new_manifest}",
+                f"//{self._common()}:kernel_aarch64",
+            ],
+            cwd=workspace_root,
+            env=ScmversionIntegrationTest._env_without_build_number(),
+        )
+
+        scmversion_pat = re.compile(
+            r"^-rc999-mainline(-[0-9]{5,})?-g[0-9a-f]{12,40}(-dirty)?$")
+        for scmversion in self._get_vmlinux_scmversion(workspace_root):
             self.assertRegexpMatches(scmversion, scmversion_pat)
 
 

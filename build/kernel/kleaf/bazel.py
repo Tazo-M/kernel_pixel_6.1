@@ -194,10 +194,22 @@ class BazelWrapper(object):
             default=absolute_cache_dir,
             help="Cache directory for --config=local.")
         group.add_argument(
-            "--repo_manifest", metavar="<manifest.xml>",
-            help="""Absolute path to repo manifest file, generated with """
-                 """`repo manifest -r`.""",
-            type=_require_absolute_path,
+            "--repo_manifest", metavar="<repo_root>:<manifest.xml>",
+            help=textwrap.dedent("""\
+                One of the following:
+                - <REPO_MANIFEST>, an absolute path to the repo manifest file,
+                    generated with `repo manifest -r`. In this case REPO_ROOT is
+                    assumed to be the workspace root. This usage is deprecated
+                    and may be removed in the future.
+                - <REPO_ROOT>:<REPO_MANIFEST>, where REPO_ROOT is the absolute
+                    path to the repo root where `repo manifest -r` was executed.
+
+                If unspecified, REPO_ROOT is the root of the repo repository
+                determined by .repo, and REPO_MANIFEST is retrieved with
+                `repo manifest -r`.
+                """),
+            type=self._check_repo_manifest,
+            default=(None, None),
         )
         group.add_argument(
             "--ignore_missing_projects",
@@ -227,6 +239,26 @@ class BazelWrapper(object):
             metavar="PATH",
             help="Absolute path to a custom clang toolchain",
             type=_require_absolute_path,
+        )
+
+    def _check_repo_manifest(self, value: str) \
+            -> tuple[pathlib.Path | None, pathlib.Path | None]:
+        tokens = value.split(":")
+        match len(tokens):
+            case 0: return (None, None)
+            case 1:
+                sys.stderr.write(textwrap.dedent(f"""\
+                    WARNING: --repo_manifest=<path> is deprecated. Use
+                        --repo_manifest={self.root_dir}:{value}
+                        to achieve the same effect.
+                    """))
+                return (_require_absolute_path(self.root_dir), _require_absolute_path(value))
+            case 2:
+                repo_root, repo_manifest = tokens
+                return (_require_absolute_path(repo_root),
+                        _require_absolute_path(repo_manifest))
+        raise argparse.ArgumentTypeError(
+            "Must be <REPO_MANIFEST> or <REPO_ROOT>:<REPO_MANIFEST>"
         )
 
     def _parse_command_args(self):
@@ -275,8 +307,8 @@ class BazelWrapper(object):
         if self.known_args.make_jobs is not None:
             self.env["KLEAF_MAKE_JOBS"] = str(self.known_args.make_jobs)
 
-        if self.known_args.repo_manifest is not None:
-            self.env["KLEAF_REPO_MANIFEST"] = self.known_args.repo_manifest
+        repo_root, repo_manifest = self.known_args.repo_manifest
+        self.env["KLEAF_REPO_MANIFEST"] = f"{repo_root or ''}:{repo_manifest or ''}"
 
         if self.known_args.ignore_missing_projects:
             self.env["KLEAF_IGNORE_MISSING_PROJECTS"] = "true"

@@ -1105,6 +1105,7 @@ static int __apply_dev_quirks(struct ufs_hba *hba)
 static void __fixup_dev_quirks(struct ufs_hba *hba)
 {
 	hba->dev_quirks &= ~(UFS_DEVICE_QUIRK_RECOVERY_FROM_DL_NAC_ERRORS);
+	pixel_fixup_dev_quirks(hba);
 }
 
 /* to make device state active */

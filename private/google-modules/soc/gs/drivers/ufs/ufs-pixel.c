@@ -10,6 +10,7 @@
 #include <core/ufshcd-priv.h>
 #include <linux/workqueue.h>
 #include <misc/sbbm.h>
+#include <ufs/ufs_quirks.h>
 #include "ufs-pixel.h"
 #include "ufs-pixel-crypto.h"
 #if IS_ENABLED(CONFIG_SCSI_UFS_PIXEL_FIPS140)
@@ -923,7 +924,9 @@ static ssize_t manual_gc_store(struct device *dev,
 
 	/* flush wb buffer */
 	if (hba->dev_info.wspecversion >= 0x0310) {
-		enum query_opcode opcode = (value == MANUAL_GC_ON) ?
+		enum query_opcode opcode =
+			(value == MANUAL_GC_ON ||
+			 (ufs->dev_quirks & PIXEL_UFS_QUIRK_FORCE_WB_ALWAYS_ON)) ?
 						UPIU_QUERY_OPCODE_SET_FLAG:
 						UPIU_QUERY_OPCODE_CLEAR_FLAG;
 		u8 index = ufshcd_wb_get_query_index(hba);
@@ -1969,6 +1972,46 @@ void pixel_print_cmd_log(struct ufs_hba *hba)
 			entry->tag, entry->cmd,
 			entry->sector, entry->affected_bytes,
 			entry->outstanding_reqs, entry->group_id);
+	}
+}
+
+static const struct ufs_dev_quirk pixel_ufs_fixups[] = {
+	/* Samsung 128GB UFS 3.1 */
+	{
+		.wmanufacturerid = UFS_VENDOR_SAMSUNG,
+		.model = "KLUDG2RHJF-B0E1",
+		.quirk = PIXEL_UFS_QUIRK_FORCE_WB_ALWAYS_ON,
+	},
+	{
+		.wmanufacturerid = UFS_VENDOR_SAMSUNG,
+		.model = "KLUDG4UHGC-B0E1",
+		.quirk = PIXEL_UFS_QUIRK_FORCE_WB_ALWAYS_ON,
+	},
+	{}
+};
+
+void pixel_fixup_dev_quirks(struct ufs_hba *hba)
+{
+	struct pixel_ufs *ufs = to_pixel_ufs(hba);
+
+	const struct ufs_dev_quirk *f;
+
+	if (!ufs || !hba->dev_info.model)
+		return;
+
+	for (f = pixel_ufs_fixups; f->quirk; f++) {
+		if ((f->wmanufacturerid == hba->dev_info.wmanufacturerid ||
+		     f->wmanufacturerid == UFS_ANY_VENDOR) &&
+		    (STR_PRFX_EQUAL(f->model, hba->dev_info.model) ||
+		     !strcmp(f->model, UFS_ANY_MODEL)))
+			ufs->dev_quirks |= f->quirk;
+	}
+
+	if (ufs->dev_quirks & PIXEL_UFS_QUIRK_FORCE_WB_ALWAYS_ON) {
+		ufs->set_gid = WB_GID_ALL;
+		ufs->need_wb_flush = true;
+		dev_info(hba->dev, "Force enabling WriteBooster and WB flush for %s\n",
+			 hba->dev_info.model);
 	}
 }
 
