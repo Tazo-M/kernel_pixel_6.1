@@ -6184,6 +6184,15 @@ wl_convert_freqlist_to_chspeclist(struct bcm_cfg80211 *cfg,
 
 		/* Skip restricted frequencies */
 		if (CHSPEC_IS5G(chspeclist[j])) {
+			/* SAP - indoor channel not allowed */
+			if ((wl_cfgscan_get_chan_info(cfg,
+				&chan_info, chspeclist[j]) == BCME_OK) &&
+				(chan_info & WL_CHAN_INDOOR_ONLY)) {
+				WL_DBG_MEM(("Skipped indoor chanspec (0x%x: 0x%x)\n",
+					chspeclist[j], chan_info));
+				continue;
+			}
+
 			if (((wl_cfgscan_get_dynamic_chan_info(cfg,
 				&chan_info, chspeclist[j], WL_CHAN_INDOOR_ONLY) == BCME_OK) &&
 				wl_is_chan_info_restricted(chan_info, chspeclist[j]))) {

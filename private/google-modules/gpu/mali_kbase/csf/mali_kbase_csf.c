@@ -1029,6 +1029,8 @@ static void unbind_stopped_queue(struct kbase_context *kctx, struct kbase_queue 
 	if (queue->bind_state != KBASE_CSF_QUEUE_UNBOUND) {
 		unsigned long flags;
 
+		/* Hold scheduler lock to prevent a rare racing against scheduler. */
+		kbase_csf_scheduler_lock(kctx->kbdev);
 		kbase_csf_scheduler_spin_lock(kctx->kbdev, &flags);
 		bitmap_clear(queue->group->protm_pending_bitmap, (unsigned int)queue->csi_index, 1);
 		KBASE_KTRACE_ADD_CSF_GRP_Q(kctx->kbdev, CSI_PROTM_PEND_CLEAR, queue->group, queue,
@@ -1036,6 +1038,7 @@ static void unbind_stopped_queue(struct kbase_context *kctx, struct kbase_queue 
 		queue->group->bound_queues[queue->csi_index] = NULL;
 		queue->group = NULL;
 		kbase_csf_scheduler_spin_unlock(kctx->kbdev, flags);
+		kbase_csf_scheduler_unlock(kctx->kbdev);
 
 		/* Ensure that the user I/O pages are no longer accessible */
 		mutex_lock(&kctx->kbdev->csf.reg_lock);

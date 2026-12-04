@@ -13005,6 +13005,11 @@ static s32 wl_setup_wiphy(struct wireless_dev *wdev, struct device *sdiofunc_dev
 	wdev->wiphy->max_num_csa_counters = WL_MAX_NUM_CSA_COUNTERS;
 #endif /* LINUX_VERSION_CODE > KERNEL_VERSION(3, 12, 0) */
 
+#ifdef MFP
+	/* Advertise MFP optional support by default */
+	wiphy_ext_feature_set(wdev->wiphy, NL80211_EXT_FEATURE_MFP_OPTIONAL);
+#endif /* MFP */
+
 #if ((LINUX_VERSION_CODE >= KERNEL_VERSION(3, 0, 0)) && \
 	(LINUX_VERSION_CODE <= KERNEL_VERSION(3, 3, 0))) && defined(WL_IFACE_COMB_NUM_CHANNELS)
 	/* Workaround for a cfg80211 bug */
@@ -16779,6 +16784,8 @@ wl_fillup_conn_resp_params(struct bcm_cfg80211 *cfg, struct net_device *ndev,
 	if (status && sec->cfg80211_assoc_status) {
 		status = sec->cfg80211_assoc_status;
 		resp_params->timeout_reason = sec->cfg80211_timeout;
+		WL_INFORM_MEM(("assoc_status:%d timeout_reason:%d\n",
+			sec->cfg80211_assoc_status, resp_params->timeout_reason));
 	}
 
 	resp_params->status = status;
@@ -26442,6 +26449,12 @@ wl_cfg80211_handle_set_ssid_complete(struct bcm_cfg80211 *cfg, wl_assoc_status_t
 #ifdef DHD_ENABLE_BIGDATA_LOGGING
 		wl_get_connect_failed_status(cfg, event);
 #endif /* DHD_ENABLE_BIGDATA_LOGGING */
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0))
+		if (as->status == WLC_E_STATUS_NO_NETWORKS) {
+			wl_cfgvif_update_assoc_fail_status(cfg, as->ndev, event);
+		}
+#endif /* LINUX_VER >= 5.4 */
 
 		if (sec && sec->auth_assoc_res_status) {
 			WL_INFORM_MEM(("Assoc fail status %d\n",

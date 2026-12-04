@@ -2161,12 +2161,23 @@ wl_cfg80211_set_channel(struct wiphy *wiphy, struct net_device *dev,
 #endif /* WL_SOFTAP_6G */
 
 	if (CHSPEC_IS5G(chspec)) {
-		if ((wl_cfgscan_get_dynamic_chan_info(cfg, &chan_info,
-			chspec, WL_CHAN_INDOOR_ONLY | WL_CHAN_RADAR) == BCME_OK) &&
-				(chan_info & WL_CHAN_P2P_PROHIBITED)) {
-			WL_ERR(("AP not allowed on peer to peer restricted chanspec 0x%x\n",
-				chspec));
-			return -ENOTSUPP;
+		if (IS_AP_IFACE(dev->ieee80211_ptr)) {
+			if (wl_cfgscan_get_chan_info(cfg, &chan_info, chspec) == BCME_OK) {
+				if (chan_info & (WL_CHAN_INDOOR_ONLY |	WL_CHAN_RADAR |
+					WL_CHAN_PASSIVE| WL_CHAN_P2P_PROHIBITED)) {
+				WL_ERR(("AP not allowed on chanspec 0x%x due to 0x%x\n",
+					chspec, chan_info));
+				return -ENOTSUPP;
+				}
+			}
+		} else {
+			if ((wl_cfgscan_get_dynamic_chan_info(cfg, &chan_info,
+				chspec, WL_CHAN_INDOOR_ONLY | WL_CHAN_RADAR) == BCME_OK) &&
+					(chan_info & WL_CHAN_P2P_PROHIBITED)) {
+				WL_ERR(("AP not allowed on peer to peer restricted chanspec 0x%x\n",
+					chspec));
+				return -ENOTSUPP;
+			}
 		}
 	}
 
@@ -9640,6 +9651,13 @@ wl_cfgvif_update_assoc_fail_status(struct bcm_cfg80211 *cfg, struct net_device *
 			} else if (auth_type) {
 				/* WLC_E_ASSOC e->auth_type carries dot11 assoc status */
 				assoc_status = e->auth_type;
+			}
+			break;
+		case WLC_E_SET_SSID:
+			if (status == WLC_E_STATUS_NO_NETWORKS) {
+				/* Propagate FW no-networks status (3) to cfg80211 connect_done. */
+				assoc_status = -1;
+				timeout_reason = NL80211_TIMEOUT_SCAN;
 			}
 			break;
 		default:

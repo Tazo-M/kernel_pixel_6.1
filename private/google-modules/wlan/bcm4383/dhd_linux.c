@@ -10157,7 +10157,6 @@ dhd_attach(osl_t *osh, struct dhd_bus *bus, uint bus_hdrlen)
 
 #ifdef DHD_TIMESYNC
 	dhd->pub.ts_lock = osl_spin_lock_init(dhd->pub.osh);
-	OSL_LOCK_CLASS_SET(dhd->pub.ts_lock);
 	/* attach the timesync module */
 	if (dhd_timesync_attach(&dhd->pub) != 0) {
 		DHD_ERROR(("dhd_timesync_attach failed\n"));
@@ -10215,7 +10214,6 @@ dhd_attach(osl_t *osh, struct dhd_bus *bus, uint bus_hdrlen)
 #endif /* !OEM_ANDROID && BTLOG */
 #ifdef DBG_PKT_MON
 	dhd->pub.dbg->pkt_mon_lock = osl_spin_lock_init(dhd->pub.osh);
-	OSL_LOCK_CLASS_SET(dhd->pub.dbg->pkt_mon_lock);
 #ifdef DBG_PKT_MON_INIT_DEFAULT
 	dhd_os_dbg_attach_pkt_monitor(&dhd->pub);
 #endif /* DBG_PKT_MON_INIT_DEFAULT */
@@ -10225,7 +10223,6 @@ dhd_attach(osl_t *osh, struct dhd_bus *bus, uint bus_hdrlen)
 
 #ifdef DHD_MEM_STATS
 	dhd->pub.mem_stats_lock = osl_spin_lock_init(dhd->pub.osh);
-	OSL_LOCK_CLASS_SET(dhd->pub.mem_stats_lock);
 	dhd->pub.txpath_mem = 0;
 	dhd->pub.rxpath_mem = 0;
 #endif /* DHD_MEM_STATS */
@@ -10240,7 +10237,6 @@ dhd_attach(osl_t *osh, struct dhd_bus *bus, uint bus_hdrlen)
 
 #if defined(DHD_MESH)
 	dhd->pub.mesh_rt_lock = osl_spin_lock_init(dhd->pub.osh);
-	OSL_LOCK_CLASS_SET(dhd->pub.mesh_rt_lock);
 #endif /* defined(DHD_MESH) */
 
 #ifdef RX_PKT_POOL
@@ -15899,18 +15895,24 @@ dhd_pri_dev_close(dhd_pub_t *dhdp)
 		dev = ifp->net;
 	}
 
-	if (dev) {
-		rtnl_lock();
-		if (dev->flags & IFF_UP) {
-			/* If IFF_UP is still up, it indicates that
-			 * "ifconfig wlan0 down" hasn't been called.
-			 * So invoke dev_close explicitly here to
-			 * bring down the interface.
+	if (dev && (dev->flags & IFF_UP)) {
+		/* If IFF_UP is still up, it indicates that
+		* "ifconfig wlan0 down" hasn't been called.
+		* So invoke dev_close explicitly here to
+		* bring down the interface.
+		*/
+		if (!rtnl_trylock()) {
+			/* If rtnl lock is held,
+			 * skip this and let the unregister context handle it.
 			 */
-			DHD_TRACE(("IFF_UP flag is up. Enforcing dev_close from detach \n"));
+			DHD_ERROR(("%s: skip dev_close as rtnl_lock is already held\n",
+				__FUNCTION__));
+		} else {
+			DHD_TRACE(("IFF_UP flag is up."
+					" Enforcing dev_close from detach \n"));
 			dev_close(dev);
+			rtnl_unlock();
 		}
-		rtnl_unlock();
 	}
 }
 
@@ -24624,7 +24626,6 @@ dhd_ring_init(dhd_pub_t *dhdp, uint8 *buf, uint32 buf_size, uint32 elem_size,
 	ret_ring = (dhd_ring_info_t *)buf;
 	ret_ring->type = type;
 	ret_ring->ring_sync = (void *)DHD_RING_SYNC_LOCK_INIT(dhdp->osh);
-	OSL_LOCK_CLASS_SET(ret_ring->ring_sync);
 	ret_ring->magic = DHD_RING_MAGIC;
 
 	if (type == DHD_RING_TYPE_FIXED) {

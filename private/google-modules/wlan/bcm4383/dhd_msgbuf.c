@@ -2466,7 +2466,6 @@ dhd_pktid_map_init(dhd_pub_t *dhd, uint32 num_items)
 
 	/* Initialize the lock that protects this structure */
 	map->pktid_lock = DHD_PKTID_LOCK_INIT(osh);
-	OSL_LOCK_CLASS_SET(map->pktid_lock);
 	if (map->pktid_lock == NULL) {
 		DHD_ERROR(("%s:%d: Lock init failed \r\n", __FUNCTION__, __LINE__));
 		goto error;
@@ -2490,7 +2489,6 @@ dhd_pktid_map_init(dhd_pub_t *dhd, uint32 num_items)
 				__FUNCTION__, __LINE__, map_items + 1));
 		}
 		map->pktid_audit_lock = DHD_PKTID_AUDIT_LOCK_INIT(osh);
-		OSL_LOCK_CLASS_SET(map->pktid_audit_lock);
 #endif /* DHD_PKTID_AUDIT_ENABLED */
 
 	for (nkey = 1; nkey <= map_items; nkey++) { /* locker #0 is reserved */
@@ -9909,6 +9907,15 @@ BCMFASTPATH(dhd_prot_txdata)(dhd_pub_t *dhd, void *PKTBUF, uint8 ifidx)
 		goto fail;
 	}
 
+#ifdef PCIE_INB_DW
+	/* Must precede ring_lock: device wake takes inb_lock, which orders before ctrl ring_lock */
+	if (dhd_prot_inc_hostactive_devwake_assert(dhd->bus, __FUNCTION__) != BCME_OK) {
+		DHD_ERROR(("failed to increment hostactive_devwake\n"));
+		goto fail;
+	}
+	hostactive_devwake = TRUE;
+#endif /* PCIE_INB_DW */
+
 	if (dhd->dhd_induce_error == DHD_INDUCE_TX_BIG_PKT) {
 		big_pktbuf = PKTGET(dhd->osh, DHD_FLOWRING_TX_BIG_PKT_SIZE, TRUE);
 		if (big_pktbuf == NULL) {
@@ -9998,15 +10005,6 @@ BCMFASTPATH(dhd_prot_txdata)(dhd_pub_t *dhd, void *PKTBUF, uint8 ifidx)
 	}
 
 	txdesc->flags = 0;
-
-#ifdef PCIE_INB_DW
-	if (dhd_prot_inc_hostactive_devwake_assert(dhd->bus, __FUNCTION__) != BCME_OK) {
-		DHD_ERROR(("failed to increment hostactive_devwake\n"));
-		goto err_rollback_idx;
-	} else {
-		hostactive_devwake = TRUE;
-	}
-#endif /* PCIE_INB_DW */
 
 	/* Extract the data pointer and length information */
 	pktdata = PKTDATA(dhd->osh, PKTBUF);
@@ -12892,7 +12890,6 @@ dhd_prot_ring_attach(dhd_pub_t *dhd, msgbuf_ring_t *ring, const char *name,
 	dhd_base_addr_htolpa(&ring->base_addr, ring->dma_buf.pa);
 
 	ring->ring_lock = osl_spin_lock_init(dhd->osh);
-	OSL_LOCK_CLASS_SET(ring->ring_lock);
 
 #ifdef TX_FLOW_RING_INDICES_TRACE
 	dhd_prot_txflowring_rw_trace_attach(dhd, ring);

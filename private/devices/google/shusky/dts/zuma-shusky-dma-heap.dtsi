@@ -11,7 +11,7 @@
 };
 
 &faceauth_tpu {
-	size = <0x00C00000>; /* 12MB */
+	size = <0x01000000>; /* 16MB */
 };
 
 &faprev {

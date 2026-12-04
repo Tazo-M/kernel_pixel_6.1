@@ -17553,7 +17553,6 @@ wl_wbtext_init(struct bcm_cfg80211 *cfg)
 
 	/* Allocate spinlock for protecting wbtext_bssid_list */
 	cfg->wbtext_bssid_list_sync = (void *)WL_CFG_WBTEXT_BSSID_LIST_SYNC_INIT(cfg->osh);
-	OSL_LOCK_CLASS_SET(cfg->wbtext_bssid_list_sync);
 
 	if (!cfg->wbtext_bssid_list_sync) {
 		WL_ERR(("Failed to alloc spinlock\n"));

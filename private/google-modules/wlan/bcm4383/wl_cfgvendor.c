@@ -13260,6 +13260,56 @@ static bool wl_cfgvendor_is_nan_instant_mask_set(usable_channel_info_t *u_info)
 }
 #endif /* WL_NAN_INSTANT_MODE */
 
+static bool wl_cfgvendor_check_usability_for_softap(struct bcm_cfg80211 *cfg,
+	uint32 chspec)
+{
+	uint32 cfg_chaninfo;
+	bool ret = FALSE;
+
+	if (wl_cfgscan_get_chan_info(cfg, &cfg_chaninfo, chspec) == BCME_OK) {
+		if (!(cfg_chaninfo &
+			(WL_CHAN_RADAR | WL_CHAN_PASSIVE | WL_CHAN_INDOOR_ONLY))) {
+			ret = TRUE;
+		}
+	}
+
+	return ret;
+}
+
+static bool wl_cfgvendor_check_usability_for_nan(struct bcm_cfg80211 *cfg,
+	uint32 chspec, u32 wl_chan_policy)
+{
+	uint32 cfg_chaninfo;
+	bool ret = FALSE;
+
+	if (wl_cfgscan_get_chan_info(cfg, &cfg_chaninfo, chspec) == BCME_OK) {
+		/* check if clm channel has either radar or passive flag */
+		if (!(cfg_chaninfo & (WL_CHAN_RADAR | WL_CHAN_PASSIVE))) {
+			ret = TRUE;
+		} else {
+			/* check if clm channel has been changed by wl_chan_policy */
+			if (wl_chan_policy & WL_CHAN_CC_AWARE_DFS_EXT) {
+				ret = TRUE;
+			} else {
+				ret = FALSE;
+			}
+		}
+		/* check if clm channel has indoor flag */
+		if (!(cfg_chaninfo & WL_CHAN_INDOOR_ONLY)) {
+			ret = TRUE;
+		} else {
+			/* check if clm channel has been changed by wl_chan_policy */
+			if (wl_chan_policy & WL_CHAN_CC_AWARE_INDOOR_EXT) {
+				ret = TRUE;
+			} else {
+				ret = FALSE;
+			}
+		}
+	}
+
+	return ret;
+}
+
 static int wl_cfgvendor_get_usable_channels_handler(struct bcm_cfg80211 *cfg,
 	usable_channel_info_t *u_info)
 {
@@ -13269,7 +13319,7 @@ static int wl_cfgvendor_get_usable_channels_handler(struct bcm_cfg80211 *cfg,
 	u32 mask = 0;
 	uint32 channel;
 	uint32 freq, width;
-	uint32 chspec, chaninfo, cfg_chaninfo;
+	uint32 chspec, chaninfo;
 	u16 list_count;
 	int found_idx = BCME_NOTFOUND;
 	bool ch_160mhz_5g;
@@ -13292,6 +13342,7 @@ static int wl_cfgvendor_get_usable_channels_handler(struct bcm_cfg80211 *cfg,
 	wl_ap_oper_data_t ap_oper_data = {0};
 	unsigned long flags;
 	struct wl_profile *profile;
+	u32 wl_chan_policy = 0;
 #ifdef WL_NAN_INSTANT_MODE
 	bzero(nan_inst_mode_chspecs, sizeof(nan_inst_mode_chspecs));
 #endif /* WL_NAN_INSTANT_MODE */
@@ -13336,6 +13387,15 @@ static int wl_cfgvendor_get_usable_channels_handler(struct bcm_cfg80211 *cfg,
 		}
 	}
 #endif /* WL_NAN_INSTANT_MODE */
+
+	err = wldev_iovar_getint(bcmcfg_to_prmry_ndev(cfg),
+		"chan_concurrency_policy", &wl_chan_policy);
+	if (err != BCME_OK) {
+		WL_ERR(("Failed to get chan_concurrency_policy: %d\n", err));
+		goto exit;
+	} else {
+		WL_ERR(("wl_chan_policy: %d\n", wl_chan_policy));
+	}
 
 	/* TDLS is supported only for single STA associated case */
 	bzero(chan_array, sizeof(chan_array));
@@ -13499,24 +13559,25 @@ static int wl_cfgvendor_get_usable_channels_handler(struct bcm_cfg80211 *cfg,
 
 					if (CHSPEC_IS2G(chspec) ||
 						(CHSPEC_IS5G(chspec) &&
-						((wl_cfgscan_get_chan_info(cfg,
-						&cfg_chaninfo, chspec) == BCME_OK) &&
-						!((cfg_chaninfo & WL_CHAN_RADAR) ||
-						(cfg_chaninfo & WL_CHAN_PASSIVE))))) {
-						mask |= (1 << WIFI_INTERFACE_SOFTAP);
+						wl_cfgvendor_check_usability_for_softap(cfg,
+							chspec))) {
+							mask |= (1 << WIFI_INTERFACE_SOFTAP);
 					}
+					if (wl_cfgvendor_check_usability_for_nan(cfg,
+						chspec, wl_chan_policy)) {
 #ifdef WL_NAN_INSTANT_MODE
-					if (wl_cfgvendor_is_nan_instant_mask_set(u_info)) {
-						if ((chspec ==
+						if (wl_cfgvendor_is_nan_instant_mask_set(u_info)) {
+							if ((chspec ==
 							nan_inst_mode_chspecs[WLC_BAND_2G]) ||
 							(chspec ==
 							nan_inst_mode_chspecs[WLC_BAND_5G])) {
+								mask |= (1 << WIFI_INTERFACE_NAN);
+							}
+						} else
+#endif /* WL_NAN_INSTANT_MODE */
+						{
 							mask |= (1 << WIFI_INTERFACE_NAN);
 						}
-					} else
-#endif /* WL_NAN_INSTANT_MODE */
-					{
-						mask |= (1 << WIFI_INTERFACE_NAN);
 					}
 				}
 			}

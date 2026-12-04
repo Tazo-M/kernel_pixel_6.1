@@ -511,7 +511,6 @@
 			#define DHD_TX_CPL_BOUND 64
 		#elif IS_ENABLED(CONFIG_BCM4383)
 			#define DHD_TX_CPL_BOUND 64
-			#define DHD_CHECK_CTO_FROM_ISR
 		#else
 			#define DHD_TX_CPL_BOUND 1024
 		#endif

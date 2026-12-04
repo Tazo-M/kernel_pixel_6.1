@@ -2352,7 +2352,8 @@ typedef uint32 ratespec_t;
 #define WL_CHAN_CC_INDOOR_EXT		(1u << 0u)	/* To extend sta indoor chan to P2P role */
 #define WL_CHAN_CC_DFS_EXT		(1u << 1u)	/* To extend sta DFS chan to P2P role */
 #define WL_CHAN_CC_AWARE_DFS_EXT	(1u << 2u)	/* To extend sta DFS chan to NAN role */
-#define WL_CHAN_CC_POLICY_MASK		0x7u		/* Supported chan concurrency policy mask */
+#define WL_CHAN_CC_AWARE_INDOOR_EXT	(1u << 3u)	/* To extend sta INDOOR chan to NAN role */
+#define WL_CHAN_CC_POLICY_MASK		0x15u		/* Supported chan concurrency policy mask */
 
 #ifdef EXT_STA
 #define IHV_OID_BCM 0x00181000	/* based on BRCM_OUI value */
