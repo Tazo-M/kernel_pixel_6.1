@@ -117,6 +117,7 @@ enum {
 #define MDIS_CDEV_NAME "chg_mdis"
 #define MDIS_IN_MAX	4
 #define MDIS_OUT_MAX	GCPM_MAX_CHARGERS
+#define MDIS_MAX_LEVELS	128
 
 #define MDIS_REASON_SETUP "SETUP"
 
@@ -127,9 +128,22 @@ enum {
 struct mdis_thermal_device
 {
 	struct gcpm_drv *gcpm;
+	/*
+	 * Serializes changes to ->tcd. Lock order is tdev_lock -> chg_psy_lock
+	 * and chg_psy_lock must not be held while (un)registering ->tcd since
+	 * cur_state_store() calls ->set_cur_state() with cdev->lock held and
+	 * that takes chg_psy_lock.
+	 */
 	struct mutex tdev_lock;
 
 	struct thermal_cooling_device *tcd;
+	/*
+	 * thermal_levels > 0 iff thermal_mitigation (thermal_levels entries) and
+	 * gcpm->mdis_out_limits[0..mdis_out_count-1] (thermal_levels *
+	 * mdis_in_count entries each) are allocated. They change together under
+	 * chg_psy_lock and only while ->tcd is not registered: the sysfs tables
+	 * of the cooling device read them without locking.
+	 */
 	u32 *thermal_mitigation;
 	int thermal_levels;
 	int current_level;
@@ -3124,20 +3138,23 @@ static ssize_t mdis_tm_store(struct file *filp, const char __user *user_buf,
 			     size_t count, loff_t *ppos)
 {
 	struct gcpm_drv *gcpm = filp->private_data;
-	const int thermal_levels = gcpm->thermal_device.thermal_levels;
 	const int mem_size = count + 1;
 	char *str, *tmp, *saved_ptr;
 	unsigned long long value;
-	int ret, i;
+	int ret, i, thermal_levels;
 
 	tmp = kzalloc(mem_size, GFP_KERNEL);
 	if (!tmp)
 		return -ENOMEM;
 
 	ret = simple_write_to_buffer(tmp, mem_size, ppos, user_buf, count);
-	if (!ret)
+
+	/* mdis_size_store() replaces the table under chg_psy_lock */
+	mutex_lock(&gcpm->chg_psy_lock);
+	if (!ret || !gcpm->thermal_device.thermal_mitigation)
 		goto error_done;
 
+	thermal_levels = gcpm->thermal_device.thermal_levels;
 	for (saved_ptr = tmp, i = 0; i < thermal_levels; i++) {
 		str = strsep(&saved_ptr, " ");
 		if (!str)
@@ -3151,6 +3168,7 @@ static ssize_t mdis_tm_store(struct file *filp, const char __user *user_buf,
 	}
 
 error_done:
+	mutex_unlock(&gcpm->chg_psy_lock);
 	kfree(tmp);
 	return count;
 }
@@ -3161,20 +3179,23 @@ static ssize_t mdis_out_store(struct file *filp, const char __user *user_buf,
 			     size_t count, loff_t *ppos)
 {
 	struct gcpm_drv *gcpm = filp->private_data;
-	const int levels = gcpm->thermal_device.thermal_levels;
 	const int mem_size = count + 1;
 	unsigned long long value, index;
 	char *str, *tmp, *saved_ptr;
-	int ret, i;
+	int ret, i, levels;
 
 	tmp = kzalloc(mem_size, GFP_KERNEL);
 	if (!tmp)
 		return -ENOMEM;
 
 	ret = simple_write_to_buffer(tmp, mem_size, ppos, user_buf, count);
+
+	/* mdis_size_store() replaces the tables under chg_psy_lock */
+	mutex_lock(&gcpm->chg_psy_lock);
 	if (!ret)
 		goto error_done;
 
+	levels = gcpm->thermal_device.thermal_levels;
 	for (saved_ptr = tmp; true; ) {
 
 		str = strsep(&saved_ptr, ":");
@@ -3185,7 +3206,8 @@ static ssize_t mdis_out_store(struct file *filp, const char __user *user_buf,
 		if (ret < 0)
 			goto error_done;
 
-		if (index < 0 || index >= levels)
+		/* index selects the output (charger), not the thermal level */
+		if (index >= gcpm->mdis_out_count || !gcpm->mdis_out_limits[index])
 			break;
 
 		for (i = 0; i < levels * gcpm->mdis_in_count; i++) {
@@ -3202,17 +3224,28 @@ static ssize_t mdis_out_store(struct file *filp, const char __user *user_buf,
 	}
 
 error_done:
+	mutex_unlock(&gcpm->chg_psy_lock);
 	kfree(tmp);
 	return count;
 }
 
 DEBUG_ATTRIBUTE_WO(mdis_out);
 
+/* release all the MDIS tables, call holding chg_psy_lock */
 static void chg_mdis_tdev_free(struct mdis_thermal_device *tdev,
 			       struct gcpm_drv *gcpm)
 {
+	int i;
+
+	for (i = 0; i < gcpm->mdis_out_count; i++) {
+		devm_kfree(gcpm->device, gcpm->mdis_out_limits[i]);
+		gcpm->mdis_out_limits[i] = NULL;
+	}
+
 	devm_kfree(gcpm->device, tdev->thermal_mitigation);
 	tdev->thermal_mitigation = NULL;
+	/* the MDIS votable outlives the tables, make the callback bail out */
+	tdev->thermal_levels = 0;
 }
 
 static int mdis_tdev_register(const char *of_name, const char *tcd_name,
@@ -3236,6 +3269,7 @@ static int mdis_tdev_register(const char *of_name, const char *tcd_name,
 		const long err = PTR_ERR(ctdev->tcd);
 
 		pr_err("error registering %s cooling device (%ld)\n", tcd_name, err);
+		ctdev->tcd = NULL;
 		return err;
 	}
 
@@ -3262,43 +3296,66 @@ static int mdis_size_store(void *data, u64 val)
 {
 	struct gcpm_drv *gcpm = data;
 	struct mdis_thermal_device *tdev = &gcpm->thermal_device;
-	const int newsize = val;
-	const int newsize_bytes = newsize * sizeof(u32);
-	u32 *limits;
-	int bytes, index, i;
+	u32 *out_limits[MDIS_OUT_MAX] = { NULL };
+	u32 *limits, *old;
+	int newsize, index, i;
+	size_t bytes;
 	int ret;
+
+	/* on the u64, before narrowing it to an int */
+	if (val == 0 || val > MDIS_MAX_LEVELS)
+		return -EINVAL;
+	newsize = val;
+
+	mutex_lock(&tdev->tdev_lock);
+
+	/* allocate first: on failure the current tables and cooling device stay */
+	ret = -ENOMEM;
+	for (index = 0; index < gcpm->mdis_out_count; index++) {
+		out_limits[index] = devm_kcalloc(gcpm->device,
+						 array_size(newsize, gcpm->mdis_in_count),
+						 sizeof(u32), GFP_KERNEL);
+		if (!out_limits[index])
+			goto exit;
+	}
+
+	limits = devm_kcalloc(gcpm->device, newsize, sizeof(u32), GFP_KERNEL);
+	if (!limits)
+		goto exit;
+
+	/*
+	 * Need to re-register cooling device because size is stored in the
+	 * thermal framework. Unregister before replacing the tables and without
+	 * chg_psy_lock: this drains cur_state_store(), which takes chg_psy_lock,
+	 * and the lockless readers of state2power_table and mdis_out_table.
+	 */
+	thermal_cooling_device_unregister(tdev->tcd);
+	tdev->tcd = NULL;
 
 	mutex_lock(&gcpm->chg_psy_lock);
 
-	bytes = (newsize <= tdev->thermal_levels ? newsize : tdev->thermal_levels) * sizeof(u32);
+	bytes = min(newsize, tdev->thermal_levels) * sizeof(u32);
 
 	for (index = 0; index < gcpm->mdis_out_count; index++) {
-		limits = devm_kzalloc(gcpm->device, newsize_bytes * gcpm->mdis_in_count, GFP_KERNEL);
-		if (!limits) {
-			ret = -ENOMEM;
-			tdev->thermal_levels = 0;
-			goto exit;
-		}
-		for (i = 0; i < gcpm->mdis_in_count; i++)
-			memcpy(limits + (i * newsize), gcpm->mdis_out_limits[index] + (i * tdev->thermal_levels), bytes);
-		devm_kfree(gcpm->device, gcpm->mdis_out_limits[index]);
-		gcpm->mdis_out_limits[index] = limits;
+		old = gcpm->mdis_out_limits[index];
+		for (i = 0; old && bytes && i < gcpm->mdis_in_count; i++)
+			memcpy(out_limits[index] + (i * newsize),
+			       old + (i * tdev->thermal_levels), bytes);
+		gcpm->mdis_out_limits[index] = out_limits[index];
+		/* freed on exit */
+		out_limits[index] = old;
 	}
 
-	limits = devm_kzalloc(gcpm->device, newsize_bytes, GFP_KERNEL);
-	if (!limits) {
-		ret = -ENOMEM;
-		goto exit;
-	}
-	memcpy(limits, tdev->thermal_mitigation, bytes);
-
-	devm_kfree(gcpm->device, tdev->thermal_mitigation);
+	if (tdev->thermal_mitigation && bytes)
+		memcpy(limits, tdev->thermal_mitigation, bytes);
+	old = tdev->thermal_mitigation;
 	tdev->thermal_mitigation = limits;
 	tdev->thermal_levels = newsize;
-	ret = 0;
 
-	/* Need to re-register cooling device because size is stored in the thermal framework */
-	thermal_cooling_device_unregister(tdev->tcd);
+	mutex_unlock(&gcpm->chg_psy_lock);
+
+	/* the cooling device is gone and the votable uses the new table */
+	devm_kfree(gcpm->device, old);
 
 	ret = mdis_tdev_register(MDIS_OF_CDEV_NAME, MDIS_CDEV_NAME,
 				 tdev, &chg_mdis_tcd_ops);
@@ -3307,13 +3364,18 @@ static int mdis_size_store(void *data, u64 val)
 			"Couldn't register %s rc=%d\n", MDIS_OF_CDEV_NAME, ret);
 
 		/* Free the limits too! */
+		mutex_lock(&gcpm->chg_psy_lock);
 		chg_mdis_tdev_free(tdev, gcpm);
+		mutex_unlock(&gcpm->chg_psy_lock);
 		ret = -EINVAL;
-		goto exit;
 	}
 
 exit:
-	mutex_unlock(&gcpm->chg_psy_lock);
+	/* the new tables on allocation failure, the replaced ones otherwise */
+	for (index = 0; index < gcpm->mdis_out_count; index++)
+		devm_kfree(gcpm->device, out_limits[index]);
+
+	mutex_unlock(&tdev->tdev_lock);
 	return ret;
 }
 
@@ -3557,7 +3619,10 @@ static int gcpm_fcc_callback(struct gvotable_election *el, const char *reason,
 #define INIT_RETRY_DELAY_MS 1000
 #define GCPM_TCPM_PSY_MAX 2
 
-/* Dissipation Based Thermal Management */
+/*
+ * Dissipation Based Thermal Management: returns 0 when the tables and the
+ * votable are ready, the cooling device is registered by gcpm_mdis_register().
+ */
 static int gcpm_init_mdis(struct gcpm_drv *gcpm)
 {
 	struct mdis_thermal_device *tdev = &gcpm->thermal_device;
@@ -3566,7 +3631,8 @@ static int gcpm_init_mdis(struct gcpm_drv *gcpm)
 	ret = gcpm_tdev_init(tdev, "google,mdis-thermal-mitigation", gcpm);
 	if (ret < 0 || !tdev->thermal_levels) {
 		dev_err(gcpm->device, "No device (%d)\n", ret);
-		return -ENODEV;
+		ret = -ENODEV;
+		goto err_free;
 	}
 
 	/*
@@ -3582,7 +3648,8 @@ static int gcpm_init_mdis(struct gcpm_drv *gcpm)
 	count = mdis_out_init_sel_online(gcpm->mdis_out_sel, gcpm->chg_psy_count, gcpm);
 	if (count < 0) {
 		dev_err(gcpm->device, "mdis sel online (%d)\n", ret);
-		return -ERANGE;
+		ret = -ERANGE;
+		goto err_free;
 	}
 
 	/* TODO: rewrite to parse handles in the device tree */
@@ -3595,17 +3662,29 @@ static int gcpm_init_mdis(struct gcpm_drv *gcpm)
 	 * mdis_out_sel mode.
 	 */
 	for (i = 0; i < gcpm->mdis_out_count; i++) {
-		int len = tdev->thermal_levels * gcpm->mdis_in_count;
+		const int expected = tdev->thermal_levels * gcpm->mdis_in_count;
+		int len = expected;
 		char of_name[36];
 		u32 *limits;
 
 		scnprintf(of_name, sizeof(of_name), "google,mdis-out%d-limits", i);
 
 		limits = gcpm_init_limits(of_name, &len, gcpm->device);
-		if (IS_ERR_OR_NULL(limits))
-			return PTR_ERR(limits);
+		if (IS_ERR_OR_NULL(limits)) {
+			ret = PTR_ERR(limits) ?: -EINVAL;
+			goto err_free;
+		}
 
+		/* stored first so that err_free releases it as well */
 		gcpm->mdis_out_limits[i] = limits;
+
+		/* always indexed up to thermal_levels * mdis_in_count */
+		if (len != expected) {
+			dev_err(gcpm->device, "%s has %d entries, expected %d\n",
+				of_name, len, expected);
+			ret = -EINVAL;
+			goto err_free;
+		}
 	}
 
 	ret = of_property_read_u32(gcpm->device->of_node, "google,mdis-fan-alarm-level",
@@ -3618,39 +3697,62 @@ static int gcpm_init_mdis(struct gcpm_drv *gcpm)
 		gvotable_create_int_election(NULL, gvotable_comparator_int_max,
 					     gcpm_mdis_callback, gcpm);
 	if (IS_ERR_OR_NULL(gcpm->mdis_votable)) {
-		ret = PTR_ERR(gcpm->mdis_votable);
+		/* returns NULL on failure, the cooling device needs it */
+		ret = PTR_ERR(gcpm->mdis_votable) ?: -ENOMEM;
 		dev_err(gcpm->device, "no mdis votable (%d)\n", ret);
-		return ret;
+		goto err_free;
 	}
 
 	gvotable_set_default(gcpm->mdis_votable, (void *)0);
 	gvotable_set_vote2str(gcpm->mdis_votable, gvotable_v2s_int);
 	gvotable_election_set_name(gcpm->mdis_votable, VOTABLE_MDIS);
 
-	/* race with above */
+	return 0;
+
+err_free:
+	/* no votable and no cooling device yet: nothing else can see the tables */
+	chg_mdis_tdev_free(tdev, gcpm);
+	return ret;
+}
+
+/*
+ * Called after gcpm_init_mdis() succeeded and without chg_psy_lock, see
+ * mdis_thermal_device->tdev_lock. The debugfs entries are created after the
+ * cooling device so that mdis_size_store() cannot run before it exists.
+ */
+static void gcpm_mdis_register(struct gcpm_drv *gcpm)
+{
+	struct mdis_thermal_device *tdev = &gcpm->thermal_device;
+	int ret;
+
+	mutex_lock(&tdev->tdev_lock);
+
 	ret = mdis_tdev_register(MDIS_OF_CDEV_NAME, MDIS_CDEV_NAME,
 				 tdev, &chg_mdis_tcd_ops);
 	if (ret) {
 		dev_err(gcpm->device,
 			"Couldn't register %s rc=%d\n", MDIS_OF_CDEV_NAME, ret);
 
-		// Free the limits too!
+		/* Free the limits too! */
+		mutex_lock(&gcpm->chg_psy_lock);
 		chg_mdis_tdev_free(tdev, gcpm);
-		return -EINVAL;
+		mutex_unlock(&gcpm->chg_psy_lock);
+		goto exit;
 	}
 
 	if (!gcpm->debug_entry)
-		return 0;
+		goto exit;
 
-	debugfs_create_file("state2power_table", 0644,  gcpm->debug_entry,
+	debugfs_create_file("state2power_table", 0644, gcpm->debug_entry,
 			    gcpm, &mdis_tm_fops);
-	debugfs_create_file("mdis_out_table", 0644,  gcpm->debug_entry,
+	debugfs_create_file("mdis_out_table", 0644, gcpm->debug_entry,
 			    gcpm, &mdis_out_fops);
 	debugfs_create_file("mdis_size", 0644, gcpm->debug_entry, gcpm, &mdis_size_fops);
 	debugfs_create_file("wlc_cc_lim", 0644, gcpm->debug_entry, gcpm, &wlc_cc_lim_fops);
 	debugfs_create_file("dc_cc_lim", 0644, gcpm->debug_entry, gcpm, &dc_cc_lim_fops);
 
-	return 0;
+exit:
+	mutex_unlock(&tdev->tdev_lock);
 }
 
 static void gcpm_cop_warn_work(struct work_struct *work)
@@ -3863,6 +3965,10 @@ static void gcpm_init_work(struct work_struct *work)
 
 	gcpm->dc_init_complete = true;
 	mutex_unlock(&gcpm->chg_psy_lock);
+
+	/* the thermal core takes cdev->lock, cannot hold chg_psy_lock here */
+	if (ret == 0)
+		gcpm_mdis_register(gcpm);
 
 	/* might run along set_property() */
 	mod_delayed_work(system_wq, &gcpm->select_work, 0);

@@ -239,10 +239,6 @@ int pollForEvent(struct fts_ts_info *info, int *event_to_search,
 				break;
 			}
 		}
-		if (find != 1) {
-			msleep(POLL_SLEEP_TIME_MS);
-			retry++;
-		}
 	}
 	stopStopWatch(&clock);
 	if ((retry >= time_to_count) && find != 1) {
